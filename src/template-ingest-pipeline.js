@@ -2359,8 +2359,8 @@ export async function executeB2TemplateIngestPipeline(params) {
           sizeBytes: Number(preItem.sizeBytes) || fileRecord.sizeBytes,
           sha256: preItem.sha256 || fileRecord.sha256 || '',
           relativePath: fileRecord.relativePath,
-          exactFileName,
-          filename: exactFileName,
+          exactFileName: preItem.filename || exactFileName,
+          filename: preItem.filename || exactFileName,
           assetKey,
           reusedFromPreviousVersion: isReusedFromPrev
         });
@@ -2425,8 +2425,8 @@ export async function executeB2TemplateIngestPipeline(params) {
     // Resolve cover thumbnail (reuse already-uploaded ZIP image if matching, or upload custom cover to ImgBB)
     let resolvedThumbnail = templateMetadata.thumbnail || '';
     if (resolvedThumbnail && resolvedThumbnail.startsWith('data:image/') && activeImgbbProvider) {
-      const thumbName = templateMetadata.thumbnailName || (familySlug + '-cover.png');
-      const matchingExisting = uploadedImgbbImages.find(img => img.exactFileName === thumbName) || uploadedImgbbImages[0];
+      const thumbName = templateMetadata.thumbnailName || (familySlug + '-cover.webp');
+      const matchingExisting = uploadedImgbbImages.find(img => img.exactFileName === thumbName || img.filename === thumbName) || null;
       if (matchingExisting && (matchingExisting.displayUrl || matchingExisting.url)) {
         resolvedThumbnail = matchingExisting.displayUrl || matchingExisting.originalUrl || matchingExisting.url;
       } else {
@@ -2817,8 +2817,31 @@ export async function executeB2TemplateIngestPipeline(params) {
     manifestPayload.thumbnail = resolvedThumbnail;
     manifestPayload.description = templateMetadata.description || utpReport.normalized?.template?.description || "";
     manifestPayload.category = templateMetadata.category || utpReport.normalized?.template?.category || "birthday";
-    manifestPayload.tier = (String(templateMetadata.tier || utpReport.normalized?.template?.tier || "free").toLowerCase() === "premium" ? "vip" : (templateMetadata.tier || utpReport.normalized?.template?.tier || "free"));
-    manifestPayload.price = Number(templateMetadata.price ?? utpReport.normalized?.template?.price ?? 0);
+    const rawMetaPriceForManifest = templateMetadata.price !== undefined && templateMetadata.price !== null && String(templateMetadata.price).trim() !== ''
+      ? Number(templateMetadata.price)
+      : NaN;
+    const rawUtpPriceForManifest = utpReport.normalized?.template?.price !== undefined && utpReport.normalized?.template?.price !== null
+      ? Number(utpReport.normalized.template.price)
+      : NaN;
+    const explicitMetaTierForManifest = templateMetadata.tier !== undefined && templateMetadata.tier !== null && String(templateMetadata.tier).trim() !== ''
+      ? String(templateMetadata.tier).toLowerCase().trim()
+      : null;
+    const normalizedManifestTier = (() => {
+      if (Number.isFinite(rawMetaPriceForManifest) && rawMetaPriceForManifest > 0) return 'vip';
+      if (explicitMetaTierForManifest === 'vip' || explicitMetaTierForManifest === 'premium' || templateMetadata.isPremium === true) return 'vip';
+      if (explicitMetaTierForManifest === 'free' || templateMetadata.isPremium === false || (Number.isFinite(rawMetaPriceForManifest) && rawMetaPriceForManifest === 0)) return 'free';
+      const utpT = String(utpReport.normalized?.template?.tier || '').toLowerCase().trim();
+      if (utpT === 'vip' || utpT === 'premium') return 'vip';
+      if (Number.isFinite(rawUtpPriceForManifest) && rawUtpPriceForManifest > 0) return 'vip';
+      return 'free';
+    })();
+    const normalizedManifestPrice = normalizedManifestTier === 'free'
+      ? 0
+      : (Number.isFinite(rawMetaPriceForManifest) && rawMetaPriceForManifest > 0
+          ? Math.round(rawMetaPriceForManifest)
+          : (Number.isFinite(rawUtpPriceForManifest) && rawUtpPriceForManifest > 0 ? Math.round(rawUtpPriceForManifest) : 49));
+    manifestPayload.tier = normalizedManifestTier;
+    manifestPayload.price = normalizedManifestPrice;
     manifestPayload.hasVariants = registeredVariantRecords.length > 0;
     manifestPayload.variants = registeredVariantRecords.map(vr => vr.configuration);
     manifestPayload.imgbbImages = uploadedImgbbImages.map(img => ({
@@ -2927,22 +2950,8 @@ export async function executeB2TemplateIngestPipeline(params) {
       ? registeredVariantRecords.filter(vr => vr.enabled !== 0 && vr.status !== 'disabled').map(vr => vr.relationship_slug)
       : filteredFallbackRels.map(r => normalizeRelationshipIdentifier(r)?.slug || String(r).toLowerCase());
 
-    const resolvedIngestTier = (() => {
-      const explicitTier = templateMetadata.tier !== undefined && templateMetadata.tier !== null && String(templateMetadata.tier).trim() !== ''
-        ? String(templateMetadata.tier).toLowerCase().trim()
-        : null;
-      if (explicitTier === 'free' || templateMetadata.isPremium === false) return 'free';
-      if (explicitTier === 'vip' || explicitTier === 'premium' || templateMetadata.isPremium === true) return 'vip';
-      const fallbackTier = String(utpReport.normalized?.template?.tier || 'free').toLowerCase().trim();
-      if (fallbackTier === 'vip' || fallbackTier === 'premium') return 'vip';
-      const p = Number(templateMetadata.price ?? utpReport.normalized?.template?.price ?? 0);
-      return p > 0 ? 'vip' : 'free';
-    })();
-    const resolvedIngestPrice = resolvedIngestTier === 'free'
-      ? 0
-      : (Number(templateMetadata.price ?? utpReport.normalized?.template?.price ?? 0) > 0
-          ? Number(templateMetadata.price ?? utpReport.normalized?.template?.price ?? 0)
-          : 49);
+    const resolvedIngestTier = normalizedManifestTier;
+    const resolvedIngestPrice = normalizedManifestPrice;
     const resolvedIngestIsPremiumInt = resolvedIngestTier === 'vip' ? 1 : 0;
 
     if (utpReport.normalized && utpReport.normalized.template) {
@@ -2998,7 +3007,7 @@ export async function executeB2TemplateIngestPipeline(params) {
         ) VALUES (
           ?, ?, ?, ?, ?, ?, '[]',
           '3D Interactive', ?, ?, ?, ?, ?, ?,
-          99, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(id) DO UPDATE SET
@@ -3018,6 +3027,7 @@ export async function executeB2TemplateIngestPipeline(params) {
           tier = excluded.tier,
           price = excluded.price,
           is_premium = excluded.is_premium,
+          placement = excluded.placement,
           is_published = CASE WHEN excluded.is_published = 1 THEN 1 ELSE templates.is_published END,
           status = CASE WHEN excluded.status = 'published' THEN 'published' ELSE templates.status END,
           thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE templates.thumbnail END,
@@ -3039,6 +3049,7 @@ export async function executeB2TemplateIngestPipeline(params) {
         targetIsPublishedInt,
         targetTemplateStatus,
         templateMetadata.featured ? 1 : 0,
+        Number(templateMetadata.placement) > 0 ? Math.round(Number(templateMetadata.placement)) : 99,
         resolvedThumbnail,
         JSON.stringify(uploadedImgbbImages.map(img => img.displayUrl).filter(Boolean)),
         JSON.stringify(utpReport.normalized?.capabilities || templateMetadata.capabilities || {}),

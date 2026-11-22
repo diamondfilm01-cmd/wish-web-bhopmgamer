@@ -138,10 +138,12 @@ async function handleCustomCoverThumb(input) {
       const res = await fetch("/api/imgbb/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           fileData: dataUrl,
           filename: uploadName,
           type: "image",
+          isTemplateAsset: true,
           title: uploadName.replace(/\.[^/.]+$/, "")
         })
       });
@@ -2144,9 +2146,10 @@ async function deployUploadedTemplate(publishImmediately = true) {
     showUploadProgress(statusMsg);
   };
   setLiveButtonStatus("Preparing template files for cloud upload...");
+  const preUploadedImgbbMap2 = {};
+  let preUploadedB2Map2 = {};
   try {
     const shouldPublish = publishImmediately !== false;
-    const preUploadedImgbbMap2 = {};
     const allImageRelPaths = Object.keys(currentUploadedFiles).filter((p) => isImageFile(p) && !p.toLowerCase().endsWith(".svg"));
     const imageRelPaths = allImageRelPaths.slice().sort((a, b) => {
       const aPri = /(?:cover|thumb|backdrop|memory-[1234]|photo[_-]?[1234])/i.test(a) ? 0 : 1;
@@ -2244,7 +2247,7 @@ async function deployUploadedTemplate(publishImmediately = true) {
         }
       }
     }
-    const preUploadedB2Map2 = await preUploadTemplateMediaToB2(currentUploadedFiles, setLiveButtonStatus);
+    preUploadedB2Map2 = await preUploadTemplateMediaToB2(currentUploadedFiles, setLiveButtonStatus);
     setLiveButtonStatus("Packaging & Deploying Code/Media to Backblaze B2 & D1...");
     let resolvedZipBase64 = null;
     if (Object.keys(preUploadedImgbbMap2).length > 0 || Object.keys(preUploadedB2Map2).length > 0) {
@@ -2427,11 +2430,11 @@ async function deployUploadedTemplate(publishImmediately = true) {
     }
   } catch (err) {
     try {
-      if (typeof preUploadedImgbbMap === "object" && Object.keys(preUploadedImgbbMap).length > 0 || typeof preUploadedB2Map === "object" && Object.keys(preUploadedB2Map).length > 0) {
+      if (Object.keys(preUploadedImgbbMap2).length > 0 || Object.keys(preUploadedB2Map2).length > 0) {
         await fetch("/api/templates/upload-rollback", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ preUploadedImgbbMap, preUploadedB2Map })
+          body: JSON.stringify({ preUploadedImgbbMap: preUploadedImgbbMap2, preUploadedB2Map: preUploadedB2Map2 })
         });
       }
     } catch (_) {
@@ -3304,6 +3307,7 @@ window.handleEditTemplateCoverUpload = async function(input) {
         fileData: dataUrl,
         filename: uploadName,
         type: "image",
+        isTemplateAsset: true,
         title: uploadName.replace(/\.[^/.]+$/, "")
       })
     });

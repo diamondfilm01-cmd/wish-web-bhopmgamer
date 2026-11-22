@@ -101,7 +101,7 @@ export function parseImageDimensions(bytes, mimeType) {
     }
 
     // 3. WEBP:
-    if (mimeType === 'image/webp' && bytes.byteLength >= 30) {
+    if (mimeType === 'image/webp' && bytes.byteLength >= 25) {
       const chunkHeader = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
       if (chunkHeader === 'VP8 ' && bytes.byteLength >= 30) {
         // VP8 lossy: 26..27 width, 28..29 height
@@ -109,13 +109,13 @@ export function parseImageDimensions(bytes, mimeType) {
         const h = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
         return { width: w, height: h };
       }
-      if (chunkHeader === 'VP8L' && bytes.byteLength >= 26) {
-        // VP8L lossless: 14 bits width, 14 bits height
-        const b21 = bytes[21]; // signature 0x2f
-        if (b21 === 0x2f) {
-          const b22 = bytes[22], b23 = bytes[23], b24 = bytes[24], b25 = bytes[25];
-          const width = 1 + ((b22 | ((b23 & 0x3f) << 8)));
-          const height = 1 + (((b23 >> 6) | (b24 << 2) | ((b25 & 0x0f) << 10)));
+      if (chunkHeader === 'VP8L' && bytes.byteLength >= 25) {
+        // VP8L lossless: byte 20 is signature 0x2f; bytes 21..24 store 14-bit width-1 and 14-bit height-1
+        const sig = bytes[20];
+        if (sig === 0x2f) {
+          const b0 = bytes[21], b1 = bytes[22], b2 = bytes[23], b3 = bytes[24];
+          const width = 1 + (b0 | ((b1 & 0x3f) << 8));
+          const height = 1 + ((b1 >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10));
           return { width, height };
         }
       }

@@ -4593,12 +4593,23 @@ app.post('/api/templates/upload', async (req, res) => {
           name,
           category,
           tier,
-          price,
+          price: Number(price || 0),
           description,
           thumbnail,
           thumbnailName: req.body?.thumbnailName,
           featured,
+          placement: Number(placement) > 0 ? Math.round(Number(placement)) : undefined,
           detectedFields: Array.isArray(detectedFields) ? detectedFields : undefined,
+          preUploadedImgbbMap: (req.body?.preUploadedImgbbMap && typeof req.body.preUploadedImgbbMap === 'object') ? req.body.preUploadedImgbbMap : undefined,
+          preUploadedB2Map: (req.body?.preUploadedB2Map && typeof req.body.preUploadedB2Map === 'object') ? req.body.preUploadedB2Map : undefined,
+          skipServerImgbbRetry: Boolean(req.body?.skipServerImgbbRetry),
+          sections: Array.isArray(req.body?.sections) ? req.body.sections : undefined,
+          actions: Array.isArray(req.body?.actions) ? req.body.actions : undefined,
+          visibilityConfig: (req.body?.visibilityConfig && typeof req.body.visibilityConfig === 'object') ? req.body.visibilityConfig : undefined,
+          actionsConfig: (req.body?.actionsConfig && typeof req.body.actionsConfig === 'object') ? req.body.actionsConfig : undefined,
+          variantOverrides: (req.body?.variantOverrides && typeof req.body.variantOverrides === 'object') ? req.body.variantOverrides : undefined,
+          relationships: Array.isArray(req.body?.relationships) ? req.body.relationships : undefined,
+          enabledVariants: Array.isArray(req.body?.enabledVariants) ? req.body.enabledVariants : undefined,
           publishImmediately: Boolean(req.body?.publishImmediately || req.body?.autoPublish || req.body?.isPublished === true)
         },
         publishImmediately: Boolean(req.body?.publishImmediately || req.body?.autoPublish || req.body?.isPublished === true),
@@ -4688,6 +4699,13 @@ app.post('/api/templates/upload', async (req, res) => {
 
     let entryFile = 'index.html';
 
+    // Rewrite pre-uploaded ImgBB WebP URLs inside HTML/CSS/JS/JSON files when using local disk fallback
+    const localPreImgbb = (req.body?.preUploadedImgbbMap && typeof req.body.preUploadedImgbbMap === 'object') ? req.body.preUploadedImgbbMap : {};
+    const localImgbbEntries = Object.entries(localPreImgbb)
+      .map(([relP, item]) => [String(relP || '').replace(/^\.?\/+/, ''), item && (item.displayUrl || item.originalUrl || item.url)])
+      .filter(([relP, liveUrl]) => relP && liveUrl)
+      .sort((a, b) => b[0].length - a[0].length);
+
     // Write all uploaded files to public/templates-store/[templateId]/...
     const normalizedEntries = Array.isArray(resolvedLocalFiles)
       ? resolvedLocalFiles.map(f => [f.path || f.name || f.filename, f])
@@ -4703,18 +4721,31 @@ app.post('/api/templates/upload', async (req, res) => {
         fs.mkdirSync(fileDir, { recursive: true });
       }
 
+      const isTextCodeFile = /\.(html|css|js|json)$/i.test(safePath);
+      const rewriteLocalRefs = (txt) => {
+        if (!isTextCodeFile || localImgbbEntries.length === 0) return txt;
+        let out = txt;
+        for (const [relP, liveUrl] of localImgbbEntries) {
+          const escRel = relP.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const pat = new RegExp('(["\'(\\s])(?:\\.\\.?\\/|\\/)*' + escRel + '(?=["\')?\\s#])', 'g');
+          out = out.replace(pat, '$1' + liveUrl);
+        }
+        return out;
+      };
+
       if (typeof fileData === 'string') {
-        // Plain text or data URL
         if (fileData.startsWith('data:')) {
           const base64Data = fileData.split(',')[1];
-          fs.writeFileSync(fullPath, Buffer.from(base64Data, 'base64'));
+          const buf = Buffer.from(base64Data, 'base64');
+          fs.writeFileSync(fullPath, isTextCodeFile && localImgbbEntries.length > 0 ? rewriteLocalRefs(buf.toString('utf8')) : buf);
         } else {
-          fs.writeFileSync(fullPath, fileData, 'utf8');
+          fs.writeFileSync(fullPath, rewriteLocalRefs(fileData), 'utf8');
         }
       } else if (fileData && fileData.isBase64 && fileData.content) {
-        fs.writeFileSync(fullPath, Buffer.from(fileData.content, 'base64'));
+        const buf = Buffer.from(fileData.content, 'base64');
+        fs.writeFileSync(fullPath, isTextCodeFile && localImgbbEntries.length > 0 ? rewriteLocalRefs(buf.toString('utf8')) : buf);
       } else if (fileData && fileData.content) {
-        fs.writeFileSync(fullPath, fileData.content, 'utf8');
+        fs.writeFileSync(fullPath, rewriteLocalRefs(fileData.content), 'utf8');
       }
 
       // Check if entry file is found
@@ -4725,6 +4756,14 @@ app.post('/api/templates/upload', async (req, res) => {
 
     const shouldPublish = req.body?.publishImmediately !== false && req.body?.isPublished !== false && req.body?.status !== 'draft';
     const newVersionId = `ver_${templateId}_v1`;
+    const resolvedLocalPrice = Number(price) > 0 && String(tier || '').toLowerCase() !== 'free' ? Math.round(Number(price)) : (String(tier || '').toLowerCase() === 'vip' ? 49 : 0);
+    const resolvedLocalTier = resolvedLocalPrice > 0 ? 'vip' : 'free';
+    const localImgbbList = localImgbbEntries.map(([relPath, displayUrl]) => ({
+      relativePath: relPath,
+      filename: (localPreImgbb[relPath] && localPreImgbb[relPath].filename) || relPath.split('/').pop(),
+      displayUrl,
+      mimeType: (localPreImgbb[relPath] && localPreImgbb[relPath].mimeType) || 'image/webp'
+    }));
     const newTemplate = {
       id: templateId,
       familyId: `fam_${templateId}`,
@@ -4732,10 +4771,10 @@ app.post('/api/templates/upload', async (req, res) => {
       name: name.trim(),
       category: category || 'Birthday',
       description: description || 'Custom handcrafted web celebration.',
-      thumbnail: thumbnail || '/assets/default-template.jpg',
-      tier: tier === 'vip' ? 'vip' : 'free',
-      price: tier === 'vip' ? (Number(price) || 49) : 0,
-      isPremium: tier === 'vip',
+      thumbnail: (thumbnail && localPreImgbb[String(thumbnail).replace(/^\.?\/+/, '')]?.displayUrl) || thumbnail || (localImgbbList[0]?.displayUrl) || '/assets/default-template.jpg',
+      tier: resolvedLocalTier,
+      price: resolvedLocalPrice,
+      isPremium: resolvedLocalTier === 'vip',
       isPublished: shouldPublish,
       status: shouldPublish ? 'published' : 'draft',
       entryFile: entryFile,
@@ -4745,6 +4784,7 @@ app.post('/api/templates/upload', async (req, res) => {
       featured: Boolean(featured),
       placement: Number(placement) || 1,
       detectedFields: Array.isArray(detectedFields) ? detectedFields : [],
+      imgbbImages: localImgbbList,
       relationships: Array.isArray(req.body?.relationships) ? req.body.relationships : [],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()

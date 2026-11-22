@@ -11364,6 +11364,7 @@ export default {
             slug: sanitizeString(body.slug || '', 60),
             familyId: sanitizeString(body.familyId || '', 60),
             featured: Boolean(body.featured),
+            placement: Number(body.placement) > 0 ? Math.round(Number(body.placement)) : undefined,
             detectedFields: Array.isArray(body.detectedFields) ? body.detectedFields : undefined,
             preUploadedImgbbMap: (body.preUploadedImgbbMap && typeof body.preUploadedImgbbMap === 'object') ? body.preUploadedImgbbMap : undefined,
             preUploadedB2Map: (body.preUploadedB2Map && typeof body.preUploadedB2Map === 'object') ? body.preUploadedB2Map : undefined,
