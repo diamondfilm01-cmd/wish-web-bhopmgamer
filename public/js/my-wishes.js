@@ -1,4 +1,4 @@
-(function(window2){"use strict";let allWishes=[],currentFilter="all",currentSearch="",currentSort="recent",favoriteIds=new Set,selectedWishForAction=null,isLoading=!1;document.addEventListener("DOMContentLoaded",async()=>{setupEventListeners(),await handleAuthSync(),window2.WishAuth&&window2.WishAuth.onAuthStateChange(async()=>{await handleAuthSync()})});async function handleAuthSync(){const user=window2.WishAuth?window2.WishAuth.getCurrentUser():null,barrier=document.getElementById("wishes-auth-barrier"),authView=document.getElementById("wishes-authenticated-view");if(!user){barrier&&barrier.classList.remove("hidden"),authView&&authView.classList.add("hidden"),allWishes=[],favoriteIds.clear();return}barrier&&barrier.classList.add("hidden"),authView&&authView.classList.remove("hidden"),await fetchServerFavorites(user.id),await migrateLocalGuestDraftsToServer(user.id),await fetchWishesAndDrafts(user.id),renderDashboard()}function getAuthHeaders(){const headers={Accept:"application/json"};try{if(window2.WishAuth){const session=window2.WishAuth.getSession();session&&session.token&&(headers.Authorization=`Bearer ${session.token}`)}}catch{}return headers}async function fetchServerFavorites(userId){if(!userId){favoriteIds=new Set;return}try{const data=await(await fetch("/api/favorites",{headers:getAuthHeaders(),credentials:"include"})).json();data&&data.success&&Array.isArray(data.favorites)&&(favoriteIds=new Set(data.favorites))}catch(e){console.warn("[my-wishes] Error loading server favorites:",e)}}async function migrateLocalGuestDraftsToServer(userId){if(userId)try{const rawDrafts=localStorage.getItem("wishmagic_drafts");if(!rawDrafts)return;const drafts=JSON.parse(rawDrafts);if(!Array.isArray(drafts)||drafts.length===0)return;for(const draft of drafts)if(!draft.userId||draft.userId==="guest"||draft.userId===userId)try{await fetch("/api/wishes",{method:"POST",headers:{...getAuthHeaders(),"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({templateId:draft.templateId||"tpl_glitter_birthday",status:"draft",isDraft:!0,customData:{...draft.customData||{},recipient_name:draft.recipientName||draft.customData?.recipient_name||"Special Person",sender_name:draft.senderName||draft.customData?.sender_name||"Creator",event_date:draft.eventDate||draft.customData?.event_date||new Date().toISOString().split("T")[0],isDraft:!0}})})}catch(err){console.warn("[my-wishes] Guest draft migration failed for draft:",draft.id,err)}localStorage.removeItem("wishmagic_drafts")}catch(e){console.warn("[my-wishes] Error checking guest drafts migration:",e)}}async function fetchWishesAndDrafts(userId){if(!userId){allWishes=[];return}isLoading=!0;try{const res=await fetch("/api/wishes",{headers:getAuthHeaders(),credentials:"include"});if(res.status===401){window2.WishAuth&&window2.WishAuth.requireAuth(),allWishes=[];return}const data=await res.json();data&&data.success&&Array.isArray(data.wishes)?allWishes=data.wishes.map(w=>{const isDraft=!!(w.status==="draft"||w.isDraft||w.customData&&w.customData.isDraft),lifecycleStatus=isDraft?"draft":window2.WishLifecycle?window2.WishLifecycle.getWishStatus(w):w.lifecycleStatus||"active";return{...w,status:isDraft?"draft":w.status||"published",isDraft,lifecycleStatus,favorite:favoriteIds.has(w.id)}}):allWishes=[]}catch(err){console.error("[my-wishes] Error fetching wishes from server:",err),allWishes=[]}finally{isLoading=!1}}function setupEventListeners(){const searchInput=document.getElementById("search-wishes-input"),clearBtn=document.getElementById("search-clear-btn");searchInput&&searchInput.addEventListener("input",e=>{currentSearch=e.target.value.trim().toLowerCase(),clearBtn&&(currentSearch.length>0?clearBtn.classList.remove("hidden"):clearBtn.classList.add("hidden")),renderDashboard()}),clearBtn&&clearBtn.addEventListener("click",()=>{searchInput&&(searchInput.value=""),currentSearch="",clearBtn.classList.add("hidden"),renderDashboard()});const sortSelect=document.getElementById("sort-wishes-select");sortSelect&&sortSelect.addEventListener("change",e=>{currentSort=e.target.value,renderDashboard()})}window2.setDashboardFilter=function(filterName){currentFilter=filterName,document.querySelectorAll(".filter-tab-btn").forEach(btn=>{btn.getAttribute("data-tab")===filterName?btn.className="filter-tab-btn px-4 py-2 rounded-full font-bold text-xs sm:text-sm bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-md shadow-pink-500/25 flex items-center gap-2 transition-all cursor-pointer flex-shrink-0":btn.className="filter-tab-btn px-4 py-2 rounded-full font-semibold text-xs sm:text-sm glass-pill text-purple-900 dark:text-purple-200 hover:text-pink-600 dark:hover:text-pink-300 flex items-center gap-2 transition-all cursor-pointer flex-shrink-0"}),renderDashboard()},window2.toggleFavorite=async function(wishId,e){if(e&&(e.stopPropagation(),e.preventDefault()),!(window2.WishAuth?window2.WishAuth.getCurrentUser():null)){window2.WishAuth&&window2.WishAuth.requireAuth({message:"Please sign in to favorite your celebrations."});return}const currentlyFav=favoriteIds.has(wishId);currentlyFav?favoriteIds.delete(wishId):favoriteIds.add(wishId);const target=allWishes.find(w=>w.id===wishId);target&&(target.favorite=!currentlyFav),renderDashboard(),showDashboardToast(currentlyFav?"Removed from Favorites \u{1F494}":"Added to Favorites \u2764\uFE0F");try{const data=await(await fetch("/api/favorites",{method:"POST",headers:{...getAuthHeaders(),"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({itemId:wishId,itemType:"wish"})})).json();data&&data.success&&typeof data.favorited=="boolean"&&(data.favorited?favoriteIds.add(wishId):favoriteIds.delete(wishId),target&&(target.favorite=data.favorited),renderDashboard())}catch(err){console.warn("[my-wishes] Failed to sync favorite with server:",err)}};function getRelationshipDisplay(w){const cd=w.customData||{},relId=w.relationship||w.relationshipId||w.relationship_id||cd.relationship||cd.relationshipId||cd.relationship_id||cd.relationship_label||"";if(!relId)return null;const relMap={crush:{label:"Crush",icon:"favorite",bgClass:"bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30"},partner:{label:"Partner",icon:"favorite",bgClass:"bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30"},spouse:{label:"Spouse",icon:"favorite",bgClass:"bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"},best_friend:{label:"Best Friend",icon:"sentiment_very_satisfied",bgClass:"bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"},friend:{label:"Friend",icon:"sentiment_satisfied",bgClass:"bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"},parent:{label:"Parents",icon:"diversity_1",bgClass:"bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30"},parents:{label:"Parents",icon:"diversity_1",bgClass:"bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30"},mom:{label:"Mom",icon:"family_restroom",bgClass:"bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30"},dad:{label:"Dad",icon:"family_restroom",bgClass:"bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30"},sibling:{label:"Sibling",icon:"diversity_3",bgClass:"bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30"},brother:{label:"Brother",icon:"diversity_3",bgClass:"bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30"},sister:{label:"Sister",icon:"diversity_3",bgClass:"bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-500/30"},mentor:{label:"Mentor",icon:"school",bgClass:"bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"},colleague:{label:"Colleague",icon:"work",bgClass:"bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30"},self:{label:"Self Keepsake",icon:"auto_awesome",bgClass:"bg-yellow-500/15 text-yellow-700 dark:text-yellow-300 border-yellow-500/30"}},key=String(relId).toLowerCase().replace(/[^a-z0-9_]/g,"_");return relMap[key]?relMap[key]:{label:String(relId).replace(/[_-]/g," ").replace(/\b\w/g,l=>l.toUpperCase()),icon:"favorite",bgClass:"bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"}}function renderDashboard(){allWishes.forEach(w=>{!!(w.status==="draft"||w.isDraft||w.customData&&w.customData.isDraft)?(w.status="draft",w.lifecycleStatus="draft",w.isDraft=!0):window2.WishLifecycle&&(w.lifecycleStatus=window2.WishLifecycle.getWishStatus(w)),w.favorite=favoriteIds.has(w.id)});const totalCount=allWishes.length,draftsCount=allWishes.filter(w=>w.lifecycleStatus==="draft").length,upcomingCount=allWishes.filter(w=>w.lifecycleStatus==="upcoming").length,activeCount=allWishes.filter(w=>w.lifecycleStatus==="active").length,expiredCount=allWishes.filter(w=>w.lifecycleStatus==="expired").length,favoritesCount=allWishes.filter(w=>w.favorite).length,totalViews=allWishes.reduce((sum,w)=>sum+(w.views||0),0);updateBadge("badge-count-all",totalCount),updateBadge("badge-count-drafts",draftsCount),updateBadge("badge-count-upcoming",upcomingCount),updateBadge("badge-count-active",activeCount),updateBadge("badge-count-expired",expiredCount),updateBadge("badge-count-favorites",favoritesCount),updateStatText("stat-total-wishes",totalCount),updateStatText("stat-draft-wishes",draftsCount),updateStatText("stat-upcoming-wishes",upcomingCount),updateStatText("stat-active-wishes",activeCount),updateStatText("stat-expired-wishes",expiredCount),updateStatText("stat-total-views",totalViews);let filtered=allWishes.filter(w=>{if(currentFilter==="drafts"&&w.lifecycleStatus!=="draft"||currentFilter==="upcoming"&&w.lifecycleStatus!=="upcoming"||currentFilter==="active"&&w.lifecycleStatus!=="active"||currentFilter==="expired"&&w.lifecycleStatus!=="expired"||currentFilter==="favorites"&&!w.favorite)return!1;if(currentSearch){const query=currentSearch,cd=w.customData||{};if(![w.recipientName||"",w.buyerName||"",w.senderName||"",w.templateName||"",w.category||"",w.relationship||"",cd.recipient_name||"",cd.sender_name||"",cd.custom_message||"",cd.event_title||"",cd.relationship||""].join(" ").toLowerCase().includes(query))return!1}return!0});filtered.sort((a,b)=>{if(currentSort==="newest"){const dateA=new Date(a.createdAt||a.updatedAt||0).getTime();return new Date(b.createdAt||b.updatedAt||0).getTime()-dateA}else if(currentSort==="oldest"){const dateA=new Date(a.createdAt||a.updatedAt||0).getTime(),dateB=new Date(b.createdAt||b.updatedAt||0).getTime();return dateA-dateB}else if(currentSort==="date"){const dateA=a.eventDate||a.customData?.event_date||"9999-99-99",dateB=b.eventDate||b.customData?.event_date||"9999-99-99";return dateA.localeCompare(dateB)}else{if(currentSort==="views")return(b.views||0)-(a.views||0);{const dateA=new Date(a.updatedAt||a.createdAt||0).getTime();return new Date(b.updatedAt||b.createdAt||0).getTime()-dateA}}});const container=document.getElementById("wishes-grid-container"),emptyState=document.getElementById("wishes-empty-state"),resultCountText=document.getElementById("search-results-summary");resultCountText&&(currentSearch||currentFilter!=="all"?(resultCountText.textContent=`Showing ${filtered.length} of ${totalCount} celebration wishes`,resultCountText.classList.remove("hidden")):resultCountText.classList.add("hidden")),container&&(filtered.length===0?(container.innerHTML="",emptyState&&(emptyState.classList.remove("hidden"),customizeEmptyState(currentFilter,currentSearch))):(emptyState&&emptyState.classList.add("hidden"),container.innerHTML=filtered.map(w=>buildWishCardHTML(w)).join("")))}function updateBadge(id,count){const el=document.getElementById(id);el&&(el.textContent=count)}function updateStatText(id,val){const el=document.getElementById(id);el&&(el.textContent=val)}function customizeEmptyState(filter,search){const iconEl=document.getElementById("empty-state-icon"),titleEl=document.getElementById("empty-state-title"),descEl=document.getElementById("empty-state-desc"),ctaEl=document.getElementById("empty-state-cta");if(search){iconEl&&(iconEl.textContent="search_off"),titleEl&&(titleEl.textContent="No Matches Found"),descEl&&(descEl.textContent=`No wishes found matching "${search}". Try checking for typos or searching a different recipient name.`),ctaEl&&(ctaEl.textContent="Clear Search",ctaEl.onclick=()=>{const input=document.getElementById("search-wishes-input");input&&(input.value=""),currentSearch="",renderDashboard()});return}filter==="drafts"?(iconEl&&(iconEl.textContent="edit_note"),titleEl&&(titleEl.textContent="No Saved Drafts"),descEl&&(descEl.textContent="Start personalizing any template. Your work is safely autosaved right here."),ctaEl&&(ctaEl.textContent="+ Start a New Draft",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="upcoming"?(iconEl&&(iconEl.textContent="hourglass_top"),titleEl&&(titleEl.textContent="No Upcoming Wishes"),descEl&&(descEl.textContent="Schedule a celebration wish for upcoming birthdays or anniversaries to surprise your loved ones with a live countdown!"),ctaEl&&(ctaEl.textContent="+ Schedule Future Wish",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="active"?(iconEl&&(iconEl.textContent="celebration"),titleEl&&(titleEl.textContent="No Active Wishes Today"),descEl&&(descEl.textContent="Wishes automatically become ACTIVE on their celebration day in Asia/Kolkata timezone (IST)."),ctaEl&&(ctaEl.textContent="+ Create a Wish for Today",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="expired"?(iconEl&&(iconEl.textContent="bedtime"),titleEl&&(titleEl.textContent="No Expired Wishes"),descEl&&(descEl.textContent="Wishes expire at midnight IST after their special day ends to keep personal moments private and safe."),ctaEl&&(ctaEl.textContent="+ Create New Wish",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="favorites"?(iconEl&&(iconEl.textContent="favorite_border"),titleEl&&(titleEl.textContent="No Favorites Yet"),descEl&&(descEl.textContent="Tap the heart icon on any wish card to bookmark your most memorable celebrations."),ctaEl&&(ctaEl.textContent="Explore All Wishes",ctaEl.onclick=()=>window2.setDashboardFilter("all"))):(iconEl&&(iconEl.textContent="auto_awesome"),titleEl&&(titleEl.textContent="No Wishes Created Yet"),descEl&&(descEl.textContent="Create your very first personalized celebration experience in under 2 minutes!"),ctaEl&&(ctaEl.textContent="+ Create Your First Wish \u2728",ctaEl.onclick=()=>window2.location.href="/create.html"))}function buildWishCardHTML(w){const isDraft=w.lifecycleStatus==="draft",isUpcoming=w.lifecycleStatus==="upcoming",isActive=w.lifecycleStatus==="active",isExpired=w.lifecycleStatus==="expired",isFav=w.favorite,recipient=w.recipientName||w.customData?.recipient_name||"Special Person",sender=w.buyerName||w.senderName||w.customData?.sender_name||"Anonymous",templateName=w.templateName||"Magical Celebration",eventDate=w.eventDate||w.customData?.event_date||"",formattedDate=window2.WishLifecycle?window2.WishLifecycle.formatISTDate(eventDate):eventDate||"Special Day",isVip=window2.WishEntitlement&&typeof window2.WishEntitlement.getWishPlan=="function"?window2.WishEntitlement.getWishPlan(w)==="premium":w.tier==="vip"||w.tier==="premium"||w.price&&w.price>0,coverPhoto=w.coverPhoto||w.customData?.cover_photo||w.customData?.photos?.[0]?.src||w.customData?.photos?.[0]?.url||"https://images.unsplash.com/photo-1513151233558-d860c5398176?w=600&auto=format&fit=crop&q=80",relativeTime=getRelativeTime(w.updatedAt||w.createdAt),views=w.views||0,relInfo=getRelationshipDisplay(w);let statusBadgeHTML="";isDraft?statusBadgeHTML=`
+(function(window2){"use strict";let allWishes=[],currentFilter="all",currentSearch="",currentSort="recent",favoriteIds=new Set,selectedWishForAction=null,isLoading=!1,_liveSyncTimer=null;document.addEventListener("DOMContentLoaded",async()=>{setupEventListeners(),await handleAuthSync(),window2.WishAuth&&window2.WishAuth.onAuthStateChange(async()=>{await handleAuthSync()}),_liveSyncTimer||(_liveSyncTimer=setInterval(()=>{typeof document<"u"&&document.visibilityState==="visible"&&window2.WishAuth&&window2.WishAuth.getCurrentUser()&&window2.refreshMyWishesLive&&window2.refreshMyWishesLive(!1)},3e4))});async function handleAuthSync(){const user=window2.WishAuth?window2.WishAuth.getCurrentUser():null,barrier=document.getElementById("wishes-auth-barrier"),authView=document.getElementById("wishes-authenticated-view");if(!user){barrier&&barrier.classList.remove("hidden"),authView&&authView.classList.add("hidden"),allWishes=[],favoriteIds.clear();return}barrier&&barrier.classList.add("hidden"),authView&&authView.classList.remove("hidden"),await fetchServerFavorites(user.id),await migrateLocalGuestDraftsToServer(user.id),await fetchWishesAndDrafts(user.id),renderDashboard()}function getAuthHeaders(){const headers={Accept:"application/json"};try{let tok="";if(window2.WishAuth){const session=window2.WishAuth.getSession();session&&session.token&&(tok=session.token);const u=window2.WishAuth.getCurrentUser();u&&u.id&&(headers["x-user-id"]=u.id,headers["x-user-email"]=u.email||"")}!tok&&typeof localStorage<"u"&&(tok=localStorage.getItem("wm_session_token")||localStorage.getItem("wm_admin_session_token")||localStorage.getItem("wishmagic_admin_token")||""),tok&&(headers.Authorization=`Bearer ${tok}`)}catch{}return headers}async function fetchServerFavorites(userId){if(!userId){favoriteIds=new Set;return}try{const data=await(await fetch("/api/favorites",{headers:getAuthHeaders(),credentials:"include"})).json();data&&data.success&&Array.isArray(data.favorites)&&(favoriteIds=new Set(data.favorites))}catch(e){console.warn("[my-wishes] Error loading server favorites:",e)}}async function migrateLocalGuestDraftsToServer(userId){if(userId)try{const rawDrafts=localStorage.getItem("wishmagic_drafts");if(!rawDrafts)return;const drafts=JSON.parse(rawDrafts);if(!Array.isArray(drafts)||drafts.length===0)return;for(const draft of drafts)if(!draft.userId||draft.userId==="guest"||draft.userId===userId)try{await fetch("/api/wishes",{method:"POST",headers:{...getAuthHeaders(),"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({templateId:draft.templateId||"tpl_glitter_birthday",status:"draft",isDraft:!0,customData:{...draft.customData||{},recipient_name:draft.recipientName||draft.customData?.recipient_name||"Special Person",sender_name:draft.senderName||draft.customData?.sender_name||"Creator",event_date:draft.eventDate||draft.customData?.event_date||new Date().toISOString().split("T")[0],isDraft:!0}})})}catch(err){console.warn("[my-wishes] Guest draft migration failed for draft:",draft.id,err)}localStorage.removeItem("wishmagic_drafts")}catch(e){console.warn("[my-wishes] Error checking guest drafts migration:",e)}}async function fetchWishesAndDrafts(userId){if(!userId){allWishes=[];return}isLoading=!0;try{const res=await fetch("/api/wishes",{headers:getAuthHeaders(),credentials:"include"});if(res.status===401){window2.WishAuth&&window2.WishAuth.requireAuth(),allWishes=[];return}const data=await res.json();data&&data.success&&Array.isArray(data.wishes)?allWishes=data.wishes.map(w=>{const isDraft=!!(w.status==="draft"||w.isDraft||w.customData&&w.customData.isDraft),lifecycleStatus=isDraft?"draft":window2.WishLifecycle?window2.WishLifecycle.getWishStatus(w):w.lifecycleStatus||"active";return{...w,status:isDraft?"draft":w.status||"published",isDraft,lifecycleStatus,favorite:favoriteIds.has(w.id)}}):allWishes=[]}catch(err){console.error("[my-wishes] Error fetching wishes from server:",err),allWishes=[]}finally{isLoading=!1}}function setupEventListeners(){const searchInput=document.getElementById("search-wishes-input"),clearBtn=document.getElementById("search-clear-btn");searchInput&&searchInput.addEventListener("input",e=>{currentSearch=e.target.value.trim().toLowerCase(),clearBtn&&(currentSearch.length>0?clearBtn.classList.remove("hidden"):clearBtn.classList.add("hidden")),renderDashboard()}),clearBtn&&clearBtn.addEventListener("click",()=>{searchInput&&(searchInput.value=""),currentSearch="",clearBtn.classList.add("hidden"),renderDashboard()});const sortSelect=document.getElementById("sort-wishes-select");sortSelect&&sortSelect.addEventListener("change",e=>{currentSort=e.target.value,renderDashboard()})}window2.setDashboardFilter=function(filterName){currentFilter=filterName,document.querySelectorAll(".filter-tab-btn").forEach(btn=>{btn.getAttribute("data-tab")===filterName?btn.className="filter-tab-btn px-4 py-2 rounded-full font-bold text-xs sm:text-sm bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-md shadow-pink-500/25 flex items-center gap-2 transition-all cursor-pointer flex-shrink-0":btn.className="filter-tab-btn px-4 py-2 rounded-full font-semibold text-xs sm:text-sm glass-pill text-purple-900 dark:text-purple-200 hover:text-pink-600 dark:hover:text-pink-300 flex items-center gap-2 transition-all cursor-pointer flex-shrink-0"}),renderDashboard()},window2.toggleFavorite=async function(wishId,e){if(e&&(e.stopPropagation(),e.preventDefault()),!(window2.WishAuth?window2.WishAuth.getCurrentUser():null)){window2.WishAuth&&window2.WishAuth.requireAuth({message:"Please sign in to favorite your celebrations."});return}const currentlyFav=favoriteIds.has(wishId);currentlyFav?favoriteIds.delete(wishId):favoriteIds.add(wishId);const target=allWishes.find(w=>w.id===wishId);target&&(target.favorite=!currentlyFav),renderDashboard(),showDashboardToast(currentlyFav?"Removed from Favorites \u{1F494}":"Added to Favorites \u2764\uFE0F");try{const data=await(await fetch("/api/favorites",{method:"POST",headers:{...getAuthHeaders(),"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({itemId:wishId,itemType:"wish"})})).json();data&&data.success&&typeof data.favorited=="boolean"&&(data.favorited?favoriteIds.add(wishId):favoriteIds.delete(wishId),target&&(target.favorite=data.favorited),renderDashboard())}catch(err){console.warn("[my-wishes] Failed to sync favorite with server:",err)}};function getRelationshipDisplay(w){const cd=w.customData||{},relId=w.relationship||w.relationshipId||w.relationship_id||cd.relationship||cd.relationshipId||cd.relationship_id||cd.relationship_label||"";if(!relId)return null;const relMap={crush:{label:"Crush",icon:"favorite",bgClass:"bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30"},partner:{label:"Partner",icon:"favorite",bgClass:"bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30"},spouse:{label:"Spouse",icon:"favorite",bgClass:"bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"},best_friend:{label:"Best Friend",icon:"sentiment_very_satisfied",bgClass:"bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"},friend:{label:"Friend",icon:"sentiment_satisfied",bgClass:"bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"},parent:{label:"Parents",icon:"diversity_1",bgClass:"bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30"},parents:{label:"Parents",icon:"diversity_1",bgClass:"bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30"},mom:{label:"Mom",icon:"family_restroom",bgClass:"bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30"},dad:{label:"Dad",icon:"family_restroom",bgClass:"bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30"},sibling:{label:"Sibling",icon:"diversity_3",bgClass:"bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30"},brother:{label:"Brother",icon:"diversity_3",bgClass:"bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30"},sister:{label:"Sister",icon:"diversity_3",bgClass:"bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-500/30"},mentor:{label:"Mentor",icon:"school",bgClass:"bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"},colleague:{label:"Colleague",icon:"work",bgClass:"bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30"},self:{label:"Self Keepsake",icon:"auto_awesome",bgClass:"bg-yellow-500/15 text-yellow-700 dark:text-yellow-300 border-yellow-500/30"}},key=String(relId).toLowerCase().replace(/[^a-z0-9_]/g,"_");return relMap[key]?relMap[key]:{label:String(relId).replace(/[_-]/g," ").replace(/\b\w/g,l=>l.toUpperCase()),icon:"favorite",bgClass:"bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"}}function renderDashboard(){allWishes.forEach(w=>{!!(w.status==="draft"||w.isDraft||w.customData&&w.customData.isDraft)?(w.status="draft",w.lifecycleStatus="draft",w.isDraft=!0):window2.WishLifecycle&&(w.lifecycleStatus=window2.WishLifecycle.getWishStatus(w)),w.favorite=favoriteIds.has(w.id)});const totalCount=allWishes.length,draftsCount=allWishes.filter(w=>w.lifecycleStatus==="draft").length,upcomingCount=allWishes.filter(w=>w.lifecycleStatus==="upcoming").length,activeCount=allWishes.filter(w=>w.lifecycleStatus==="active").length,expiredCount=allWishes.filter(w=>w.lifecycleStatus==="expired").length,favoritesCount=allWishes.filter(w=>w.favorite).length,totalViews=allWishes.reduce((sum,w)=>sum+(w.views||0),0),totalReactions=allWishes.reduce((sum,w)=>sum+Number(w.reactionCount||0),0);updateBadge("badge-count-all",totalCount),updateBadge("badge-count-drafts",draftsCount),updateBadge("badge-count-upcoming",upcomingCount),updateBadge("badge-count-active",activeCount),updateBadge("badge-count-expired",expiredCount),updateBadge("badge-count-favorites",favoritesCount),updateStatText("stat-total-wishes",totalCount),updateStatText("stat-draft-wishes",draftsCount),updateStatText("stat-upcoming-wishes",upcomingCount),updateStatText("stat-active-wishes",activeCount),updateStatText("stat-expired-wishes",expiredCount),updateStatText("stat-total-views",totalViews),updateStatText("stat-total-reactions",totalReactions),renderRecentRepliesInbox();let filtered=allWishes.filter(w=>{if(currentFilter==="drafts"&&w.lifecycleStatus!=="draft"||currentFilter==="upcoming"&&w.lifecycleStatus!=="upcoming"||currentFilter==="active"&&w.lifecycleStatus!=="active"||currentFilter==="expired"&&w.lifecycleStatus!=="expired"||currentFilter==="favorites"&&!w.favorite)return!1;if(currentSearch){const query=currentSearch,cd=w.customData||{};if(![w.recipientName||"",w.buyerName||"",w.senderName||"",w.templateName||"",w.category||"",w.relationship||"",cd.recipient_name||"",cd.sender_name||"",cd.custom_message||"",cd.event_title||"",cd.relationship||""].join(" ").toLowerCase().includes(query))return!1}return!0});filtered.sort((a,b)=>{if(currentSort==="newest"){const dateA=new Date(a.createdAt||a.updatedAt||0).getTime();return new Date(b.createdAt||b.updatedAt||0).getTime()-dateA}else if(currentSort==="oldest"){const dateA=new Date(a.createdAt||a.updatedAt||0).getTime(),dateB=new Date(b.createdAt||b.updatedAt||0).getTime();return dateA-dateB}else if(currentSort==="date"){const dateA=a.eventDate||a.customData?.event_date||"9999-99-99",dateB=b.eventDate||b.customData?.event_date||"9999-99-99";return dateA.localeCompare(dateB)}else{if(currentSort==="views")return(b.views||0)-(a.views||0);if(currentSort==="reactions")return Number(b.reactionCount||0)-Number(a.reactionCount||0);{const dateA=new Date(a.updatedAt||a.createdAt||0).getTime();return new Date(b.updatedAt||b.createdAt||0).getTime()-dateA}}});const container=document.getElementById("wishes-grid-container"),emptyState=document.getElementById("wishes-empty-state"),resultCountText=document.getElementById("search-results-summary");resultCountText&&(currentSearch||currentFilter!=="all"?(resultCountText.textContent=`Showing ${filtered.length} of ${totalCount} celebration wishes`,resultCountText.classList.remove("hidden")):resultCountText.classList.add("hidden")),container&&(filtered.length===0?(container.innerHTML="",emptyState&&(emptyState.classList.remove("hidden"),customizeEmptyState(currentFilter,currentSearch))):(emptyState&&emptyState.classList.add("hidden"),container.innerHTML=filtered.map(w=>buildWishCardHTML(w)).join("")))}function updateBadge(id,count){const el=document.getElementById(id);el&&(el.textContent=count)}function updateStatText(id,val){const el=document.getElementById(id);el&&(el.textContent=val)}function customizeEmptyState(filter,search){const iconEl=document.getElementById("empty-state-icon"),titleEl=document.getElementById("empty-state-title"),descEl=document.getElementById("empty-state-desc"),ctaEl=document.getElementById("empty-state-cta");if(search){iconEl&&(iconEl.textContent="search_off"),titleEl&&(titleEl.textContent="No Matches Found"),descEl&&(descEl.textContent=`No wishes found matching "${search}". Try checking for typos or searching a different recipient name.`),ctaEl&&(ctaEl.textContent="Clear Search",ctaEl.onclick=()=>{const input=document.getElementById("search-wishes-input");input&&(input.value=""),currentSearch="",renderDashboard()});return}filter==="drafts"?(iconEl&&(iconEl.textContent="edit_note"),titleEl&&(titleEl.textContent="No Saved Drafts"),descEl&&(descEl.textContent="Start personalizing any template. Your work is safely autosaved right here."),ctaEl&&(ctaEl.textContent="+ Start a New Draft",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="upcoming"?(iconEl&&(iconEl.textContent="hourglass_top"),titleEl&&(titleEl.textContent="No Upcoming Wishes"),descEl&&(descEl.textContent="Schedule a celebration wish for upcoming birthdays or anniversaries to surprise your loved ones with a live countdown!"),ctaEl&&(ctaEl.textContent="+ Schedule Future Wish",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="active"?(iconEl&&(iconEl.textContent="celebration"),titleEl&&(titleEl.textContent="No Active Wishes Today"),descEl&&(descEl.textContent="Wishes automatically become ACTIVE on their celebration day in Asia/Kolkata timezone (IST)."),ctaEl&&(ctaEl.textContent="+ Create a Wish for Today",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="expired"?(iconEl&&(iconEl.textContent="bedtime"),titleEl&&(titleEl.textContent="No Expired Wishes"),descEl&&(descEl.textContent="Wishes expire at midnight IST after their special day ends to keep personal moments private and safe."),ctaEl&&(ctaEl.textContent="+ Create New Wish",ctaEl.onclick=()=>window2.location.href="/create.html")):filter==="favorites"?(iconEl&&(iconEl.textContent="favorite_border"),titleEl&&(titleEl.textContent="No Favorites Yet"),descEl&&(descEl.textContent="Tap the heart icon on any wish card to bookmark your most memorable celebrations."),ctaEl&&(ctaEl.textContent="Explore All Wishes",ctaEl.onclick=()=>window2.setDashboardFilter("all"))):(iconEl&&(iconEl.textContent="auto_awesome"),titleEl&&(titleEl.textContent="No Wishes Created Yet"),descEl&&(descEl.textContent="Create your very first personalized celebration experience in under 2 minutes!"),ctaEl&&(ctaEl.textContent="+ Create Your First Wish \u2728",ctaEl.onclick=()=>window2.location.href="/create.html"))}function buildWishCardHTML(w){const isDraft=w.lifecycleStatus==="draft",isUpcoming=w.lifecycleStatus==="upcoming",isActive=w.lifecycleStatus==="active",isExpired=w.lifecycleStatus==="expired",isFav=w.favorite,recipient=w.recipientName||w.customData?.recipient_name||"Special Person",sender=w.buyerName||w.senderName||w.customData?.sender_name||"Anonymous",templateName=w.templateName||"Magical Celebration",eventDate=w.eventDate||w.customData?.event_date||"",formattedDate=window2.WishLifecycle?window2.WishLifecycle.formatISTDate(eventDate):eventDate||"Special Day",isVip=window2.WishEntitlement&&typeof window2.WishEntitlement.getWishPlan=="function"?window2.WishEntitlement.getWishPlan(w)==="premium":w.tier==="vip"||w.tier==="premium"||w.price&&w.price>0,coverPhoto=w.coverPhoto||w.customData?.cover_photo||w.customData?.photos?.[0]?.src||w.customData?.photos?.[0]?.url||"https://images.unsplash.com/photo-1513151233558-d860c5398176?w=600&auto=format&fit=crop&q=80",relativeTime=getRelativeTime(w.updatedAt||w.createdAt),views=w.views||0,relInfo=getRelationshipDisplay(w);let statusBadgeHTML="";isDraft?statusBadgeHTML=`
         <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/40 shadow-sm backdrop-blur-md">
           <span class="material-symbols-outlined text-[13px]">edit_document</span>
           <span>DRAFT</span>
@@ -184,6 +184,8 @@
             </div>
           </div>
 
+          ${isDraft ? "" : buildEngagementAnalyticsHTML(w)}
+
           <!-- Card Actions Footer -->
           ${actionButtonsHTML}
         </div>
@@ -274,4 +276,242 @@
           </a>
         </div>
       </div>
-    `,modal.classList.remove("hidden")},window2.copyShareModalLink=async function(){const input=document.getElementById("share-link-input-modal"),btnText=document.getElementById("btn-copy-share-text");if(!input||!input.value.trim()){showDashboardToast("\u26A0\uFE0F No celebration link available.");return}const url=input.value.trim();btnText&&(btnText.textContent="Copying...");let copied=!1;if(navigator.clipboard&&window2.isSecureContext)try{await navigator.clipboard.writeText(url),copied=!0}catch{copied=!1}if(!copied)try{input.focus(),input.select(),input.setSelectionRange(0,99999),copied=document.execCommand("copy")}catch{copied=!1}copied?(btnText&&(btnText.textContent="Copied! \u2728"),showDashboardToast("Link copied to clipboard! \u{1F4CB}")):(btnText&&(btnText.textContent="Copy Failed"),showDashboardToast("\u26A0\uFE0F Could not copy automatically. Please copy manually."),input.focus(),input.select()),setTimeout(()=>{btnText&&(btnText.textContent="Copy")},2500)};function showDashboardToast(msg){let toast=document.getElementById("dashboard-toast");toast||(toast=document.createElement("div"),toast.id="dashboard-toast",toast.className="fixed top-6 right-6 z-50 transform translate-y-[-150%] opacity-0 transition-all duration-300 pointer-events-none px-4 py-2.5 rounded-2xl bg-purple-950/95 text-white text-xs font-bold shadow-2xl border border-purple-700/60 flex items-center gap-2",document.body.appendChild(toast)),toast.textContent=msg,toast.classList.remove("translate-y-[-150%]","opacity-0"),toast.classList.add("translate-y-0","opacity-100"),setTimeout(()=>{toast.classList.remove("translate-y-0","opacity-100"),toast.classList.add("translate-y-[-150%]","opacity-0")},2800)}})(window);
+    `,modal.classList.remove("hidden")},window2.copyShareModalLink=async function(){const input=document.getElementById("share-link-input-modal"),btnText=document.getElementById("btn-copy-share-text");if(!input||!input.value.trim()){showDashboardToast("\u26A0\uFE0F No celebration link available.");return}const url=input.value.trim();btnText&&(btnText.textContent="Copying...");let copied=!1;if(navigator.clipboard&&window2.isSecureContext)try{await navigator.clipboard.writeText(url),copied=!0}catch{copied=!1}if(!copied)try{input.focus(),input.select(),input.setSelectionRange(0,99999),copied=document.execCommand("copy")}catch{copied=!1}copied?(btnText&&(btnText.textContent="Copied! \u2728"),showDashboardToast("Link copied to clipboard! \u{1F4CB}")):(btnText&&(btnText.textContent="Copy Failed"),showDashboardToast("\u26A0\uFE0F Could not copy automatically. Please copy manually."),input.focus(),input.select()),setTimeout(()=>{btnText&&(btnText.textContent="Copy")},2500)};function showDashboardToast(msg){let toast=document.getElementById("dashboard-toast");toast||(toast=document.createElement("div"),toast.id="dashboard-toast",toast.className="fixed top-6 right-6 z-50 transform translate-y-[-150%] opacity-0 transition-all duration-300 pointer-events-none px-4 py-2.5 rounded-2xl bg-purple-950/95 text-white text-xs font-bold shadow-2xl border border-purple-700/60 flex items-center gap-2",document.body.appendChild(toast)),toast.textContent=msg,toast.classList.remove("translate-y-[-150%]","opacity-0"),toast.classList.add("translate-y-0","opacity-100"),setTimeout(()=>{toast.classList.remove("translate-y-0","opacity-100"),toast.classList.add("translate-y-[-150%]","opacity-0")},2800)}
+function formatDurationShort(secs){
+  const s=Math.max(0,Math.round(Number(secs||0)));
+  if(s<=0)return "0s";
+  if(s<60)return s+"s";
+  const m=Math.floor(s/60),r=s%60;
+  return r>0?`${m}m ${r}s`:`${m}m`;
+}
+function formatOpenedTimestamp(iso){
+  if(!iso)return "";
+  const d=new Date(iso);
+  if(Number.isNaN(d.getTime()))return "";
+  return d.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+}
+function escapeCardText(str){
+  return String(str||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+function buildEngagementAnalyticsHTML(w){
+  const views=Number(w.views||0);
+  const firstOpened=formatOpenedTimestamp(w.firstViewedAt||w.first_viewed_at);
+  const avgSecs=Number(w.avgViewSeconds||0);
+  const totalSecs=Number(w.totalViewSeconds||w.total_view_seconds||0);
+  const durLabel=avgSecs>0?`${formatDurationShort(avgSecs)} avg`:(totalSecs>0?`${formatDurationShort(totalSecs)} viewed`:"");
+  const isPin=Boolean(w.isPinLocked||w.customData?.surpriseLock?.pinEnabled);
+  const unlockAt=w.unlockAt||w.unlock_at||w.customData?.surpriseLock?.unlockAt||"";
+  const unlockFuture=unlockAt && new Date(unlockAt).getTime()>Date.now();
+  const rxCount=Number(w.reactionCount||0);
+  const emojiCounts=w.emojiCounts||{};
+  const latestRx=Array.isArray(w.latestReactions)&&w.latestReactions[0]?w.latestReactions[0]:null;
+  const emojiPills=Object.entries(emojiCounts).slice(0,4).map(([em,cnt])=>`<span class="px-1.5 py-0.5 rounded-full bg-pink-50 border border-pink-200 text-[10px] font-bold text-pink-800">${em} ${cnt}</span>`).join("");
+
+  const seenBanner=views>0||firstOpened
+    ? `<div class="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-xl px-2.5 py-1.5">
+         <span class="truncate">✅ Seen${firstOpened?` · Opened ${escapeCardText(firstOpened)}`:""}</span>
+         ${durLabel?`<span class="text-[10px] text-emerald-700 flex-shrink-0">⏱️ ${durLabel}</span>`:""}
+       </div>`
+    : `<div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 bg-slate-100/80 border border-slate-200 rounded-xl px-2.5 py-1.5">
+         <span>🕒 Not opened yet</span>
+         <span class="text-[10px] text-slate-500">0 views</span>
+       </div>`;
+
+  const lockBadges=(isPin||unlockFuture)?`
+    <div class="flex flex-wrap gap-1.5">
+      ${isPin?`<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 border border-purple-200 text-[10px] font-extrabold text-purple-800">🔐 PIN Lock</span>`:""}
+      ${unlockFuture?`<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 border border-indigo-200 text-[10px] font-extrabold text-indigo-800">⏳ Unlocks ${escapeCardText(formatOpenedTimestamp(unlockAt))}</span>`:""}
+    </div>`:"";
+
+  const rxSnippet=(latestRx&&latestRx.replyMessage)?`
+    <div class="text-[11px] text-purple-900 bg-pink-50/70 border border-pink-200/70 rounded-xl px-2.5 py-1.5 italic truncate">
+      ${latestRx.emoji||"❤️"} "${escapeCardText(latestRx.replyMessage)}" — <strong>${escapeCardText(latestRx.replyName||"Recipient")}</strong>
+    </div>`:"";
+
+  return `
+    <div class="flex flex-col gap-1.5 pt-1">
+      ${seenBanner}
+      ${lockBadges}
+      ${rxSnippet}
+      <div class="flex items-center justify-between gap-2 pt-0.5">
+        <div class="flex items-center gap-1 flex-wrap">${emojiPills||`<span class="text-[10px] text-purple-500 font-semibold">No reactions yet</span>`}</div>
+        <button type="button" onclick="openWishInsightsModal('${w.id}')" class="px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 font-extrabold text-[10px] flex items-center gap-1 transition cursor-pointer flex-shrink-0">
+          <span>💌 Insights${rxCount>0?` (${rxCount})`:""}</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+window2.closeWishInsightsModal=function(){
+  const m=document.getElementById("wish-insights-modal");
+  if(m)m.classList.add("hidden");
+};
+
+window2.openWishInsightsModal=async function(wishId){
+  const m=document.getElementById("wish-insights-modal");
+  const titleEl=document.getElementById("insights-modal-title");
+  const bodyEl=document.getElementById("insights-modal-body");
+  if(!m||!bodyEl)return;
+  const wish=allWishes.find(x=>x.id===wishId);
+  if(titleEl)titleEl.textContent=wish?`Insights for ${wish.recipientName||"Your Wish"}`:"Wish Insights";
+  bodyEl.innerHTML=`<div class="py-8 text-center text-xs text-purple-600 font-semibold">Loading live analytics &amp; thank-you replies...</div>`;
+  m.classList.remove("hidden");
+  try{
+    const res=await fetch(`/api/wishes/${encodeURIComponent(wishId)}/reactions`,{headers:getAuthHeaders(),credentials:"include"});
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok||!data.success){
+      bodyEl.innerHTML=`<div class="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold text-center">Could not load insights right now.</div>`;
+      return;
+    }
+    const firstStr=formatOpenedTimestamp(data.firstViewedAt)||"Not opened yet";
+    const lastStr=formatOpenedTimestamp(data.lastViewedAt)||"—";
+    const emojiRow=Object.entries(data.emojiCounts||{}).map(([em,cnt])=>`<span class="px-3 py-1 rounded-full bg-pink-50 border border-pink-200 text-xs font-extrabold text-pink-800">${em} ${cnt}</span>`).join("");
+    const repliesList=(data.reactions||[]).length>0
+      ?(data.reactions||[]).map(r=>`
+          <div class="p-3 rounded-2xl bg-purple-50/70 border border-purple-200/70 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-extrabold text-xs text-purple-950">${r.emoji||"❤️"} ${escapeCardText(r.replyName||"Recipient")}</span>
+              <span class="text-[10px] text-purple-600 font-semibold">${escapeCardText(formatOpenedTimestamp(r.createdAt))}</span>
+            </div>
+            ${r.replyMessage?`<p class="text-xs text-slate-700 leading-relaxed">"${escapeCardText(r.replyMessage)}"</p>`:`<p class="text-[11px] text-purple-600 italic">Sent a ${r.emoji||"❤️"} reaction</p>`}
+          </div>
+        `).join("")
+      :`<div class="p-5 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">No emoji reactions or thank-you notes yet. Once your recipient opens and reacts, they will appear right here!</div>`;
+
+    bodyEl.innerHTML=`
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div class="p-3 rounded-2xl bg-purple-50 border border-purple-200 text-center">
+          <div class="text-[10px] font-bold text-purple-600 uppercase">Total Opens</div>
+          <div class="font-display text-xl font-black text-purple-950">${Number(data.views||0)}</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-center">
+          <div class="text-[10px] font-bold text-emerald-700 uppercase">Avg Watch</div>
+          <div class="font-display text-xl font-black text-emerald-800">${formatDurationShort(data.avgViewSeconds||0)}</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-pink-50 border border-pink-200 text-center">
+          <div class="text-[10px] font-bold text-pink-700 uppercase">Total Time</div>
+          <div class="font-display text-xl font-black text-pink-800">${formatDurationShort(data.totalViewSeconds||0)}</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-center">
+          <div class="text-[10px] font-bold text-amber-700 uppercase">Reactions</div>
+          <div class="font-display text-xl font-black text-amber-800">${Number(data.totalReactions||0)}</div>
+        </div>
+      </div>
+
+      <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+        <div class="flex justify-between"><span class="text-slate-500 font-semibold">First Opened:</span><strong class="text-slate-900">${escapeCardText(firstStr)}</strong></div>
+        <div class="flex justify-between"><span class="text-slate-500 font-semibold">Last Viewed:</span><strong class="text-slate-900">${escapeCardText(lastStr)}</strong></div>
+      </div>
+
+      ${emojiRow?`<div class="space-y-1.5"><div class="text-[11px] font-extrabold text-purple-900 uppercase tracking-wider">Emoji Reactions</div><div class="flex flex-wrap gap-1.5">${emojiRow}</div></div>`:""}
+
+      <div class="space-y-2">
+        <div class="text-[11px] font-extrabold text-purple-900 uppercase tracking-wider">Thank-You Replies</div>
+        <div class="space-y-2">${repliesList}</div>
+      </div>
+    `;
+  }catch(_){
+    bodyEl.innerHTML=`<div class="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold text-center">Network error while loading insights.</div>`;
+  }
+};
+
+function renderRecentRepliesInbox(){
+  const sec=document.getElementById("recent-replies-inbox-section");
+  const listEl=document.getElementById("recent-replies-inbox-list");
+  if(!sec||!listEl)return;
+  const published=allWishes.filter(w=>w.lifecycleStatus!=="draft");
+  const items=[];
+  published.forEach(w=>{
+    const recipient=w.recipientName||w.customData?.recipient_name||"Special Person";
+    const latestList=Array.isArray(w.latestReactions)?w.latestReactions:[];
+    if(latestList.length>0){
+      latestList.slice(0,2).forEach(rx=>{
+        items.push({
+          type:"reaction",
+          wishId:w.id,
+          recipient,
+          emoji:rx.emoji||"❤️",
+          replyName:rx.replyName||rx.reply_name||recipient,
+          replyMessage:rx.replyMessage||rx.reply_message||"",
+          timestamp:rx.createdAt||rx.created_at||w.lastViewedAt||w.updatedAt,
+          views:Number(w.views||0),
+          avgSecs:Number(w.avgViewSeconds||0)
+        });
+      });
+    }else if(Number(w.views||0)>0||w.firstViewedAt||w.first_viewed_at){
+      items.push({
+        type:"opened",
+        wishId:w.id,
+        recipient,
+        emoji:"✅",
+        timestamp:w.lastViewedAt||w.last_viewed_at||w.firstViewedAt||w.first_viewed_at||w.updatedAt,
+        firstOpened:w.firstViewedAt||w.first_viewed_at,
+        views:Number(w.views||0),
+        avgSecs:Number(w.avgViewSeconds||0)
+      });
+    }
+  });
+  if(items.length===0){
+    sec.classList.add("hidden");
+    listEl.innerHTML="";
+    return;
+  }
+  items.sort((a,b)=>new Date(b.timestamp||0).getTime()-new Date(a.timestamp||0).getTime());
+  sec.classList.remove("hidden");
+  listEl.innerHTML=items.slice(0,6).map(item=>{
+    const timeStr=formatOpenedTimestamp(item.timestamp)||"Recently";
+    const durStr=item.avgSecs>0?` • ⏱️ ${formatDurationShort(item.avgSecs)} avg`:"";
+    if(item.type==="reaction"){
+      return `
+        <div onclick="openWishInsightsModal('${item.wishId}')" class="p-3 rounded-2xl bg-white hover:bg-pink-50/70 border border-pink-200/80 shadow-xs transition cursor-pointer flex flex-col justify-between gap-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-7 h-7 rounded-full bg-pink-100 border border-pink-200 flex items-center justify-center text-sm flex-shrink-0">${item.emoji}</span>
+              <div class="min-w-0">
+                <div class="text-xs font-extrabold text-purple-950 truncate">${escapeCardText(item.replyName)} <span class="text-[10px] font-semibold text-pink-600">→ For ${escapeCardText(item.recipient)}</span></div>
+                <div class="text-[10px] text-purple-600 font-semibold">${escapeCardText(timeStr)} • ${item.views} opens${durStr}</div>
+              </div>
+            </div>
+            <span class="px-2 py-0.5 rounded-full bg-pink-100 text-pink-800 text-[10px] font-extrabold flex-shrink-0">Reply</span>
+          </div>
+          ${item.replyMessage?`<div class="text-xs text-purple-950 bg-pink-50/70 border border-pink-100 rounded-xl px-2.5 py-1.5 italic line-clamp-2">"${escapeCardText(item.replyMessage)}"</div>`:`<div class="text-[11px] text-purple-700 font-semibold">Reacted with ${item.emoji} to your surprise wish!</div>`}
+        </div>
+      `;
+    }
+    return `
+      <div onclick="openWishInsightsModal('${item.wishId}')" class="p-3 rounded-2xl bg-white hover:bg-emerald-50/60 border border-emerald-200/80 shadow-xs transition cursor-pointer flex flex-col justify-between gap-2">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-7 h-7 rounded-full bg-emerald-100 border border-emerald-200 flex items-center justify-center text-xs flex-shrink-0">👀</span>
+            <div class="min-w-0">
+              <div class="text-xs font-extrabold text-purple-950 truncate">Wish for ${escapeCardText(item.recipient)} Opened!</div>
+              <div class="text-[10px] text-emerald-700 font-semibold">First seen ${escapeCardText(formatOpenedTimestamp(item.firstOpened)||timeStr)}</div>
+            </div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold flex-shrink-0">Seen ✅</span>
+        </div>
+        <div class="text-[11px] text-slate-600 font-semibold flex items-center justify-between">
+          <span>Total Opens: <strong class="text-purple-950">${item.views}</strong>${durStr}</span>
+          <span class="text-[10px] font-extrabold text-purple-700">View Insights →</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+window2.refreshMyWishesLive=async function(showToast=!1){
+  const user=window2.WishAuth?window2.WishAuth.getCurrentUser():null;
+  if(!user)return;
+  const icon=document.getElementById("my-wishes-refresh-icon");
+  icon&&icon.classList.add("animate-spin");
+  try{
+    await fetchWishesAndDrafts(user.id);
+    renderDashboard();
+    typeof window2.refreshNavbarNotifications=="function"&&window2.refreshNavbarNotifications();
+    showToast&&showDashboardToast("Live opens & recipient replies synced! ✨");
+  }finally{
+    setTimeout(()=>icon&&icon.classList.remove("animate-spin"),350);
+  }
+};
+})(window);

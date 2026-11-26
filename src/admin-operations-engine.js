@@ -411,6 +411,14 @@ export function listAdminWishesEnriched(wishes = [], users = [], options = {}) {
     const isVIP = w.tier === 'vip' || (w.price && Number(w.price) > 0);
     const modStatus = w.moderationStatus || w.moderation_status || WISH_MODERATION_STATUS.APPROVED;
     const isFlagged = Boolean(w.isFlagged || w.is_flagged);
+    const viewsNum = Number(w.views) || 0;
+    const totalSecs = Number(w.totalViewSeconds || w.total_view_seconds || 0);
+    const sessions = Number(w.viewSessions || w.view_sessions || 0);
+    const avgSecs = Number(w.avgViewSeconds) || (sessions > 0 ? Math.round(totalSecs / sessions) : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0));
+    const isPinLocked = Boolean(w.isPinLocked || w.lock_pin_hash || w.lockPinHash || (custom && custom.surpriseLock && custom.surpriseLock.pinEnabled));
+    const pinHint = w.pinHint || w.lock_pin_hint || w.lockPinHint || (custom && custom.surpriseLock && custom.surpriseLock.pinHint) || '';
+    const unlockAt = w.unlockAt || w.unlock_at || (custom && custom.surpriseLock && custom.surpriseLock.unlockAt) || null;
+    const reactionCount = Number(w.reactionCount || 0);
 
     return {
       id: w.id,
@@ -434,7 +442,18 @@ export function listAdminWishesEnriched(wishes = [], users = [], options = {}) {
       adminNotes: w.adminNotes || w.admin_notes || null,
       tier: isVIP ? 'vip' : 'free',
       price: Number(w.price) || 0,
-      views: Number(w.views) || 0,
+      views: viewsNum,
+      firstViewedAt: w.firstViewedAt || w.first_viewed_at || null,
+      lastViewedAt: w.lastViewedAt || w.last_viewed_at || null,
+      totalViewSeconds: totalSecs,
+      viewSessions: sessions,
+      avgViewSeconds: avgSecs,
+      isPinLocked,
+      pinHint,
+      unlockAt,
+      reactionCount,
+      emojiCounts: w.emojiCounts || {},
+      latestReactions: Array.isArray(w.latestReactions) ? w.latestReactions : [],
       createdAt: w.createdAt || w.created_at || new Date().toISOString(),
       updatedAt: w.updatedAt || w.updated_at || new Date().toISOString(),
       customData: custom
@@ -480,6 +499,8 @@ export function listAdminWishesEnriched(wishes = [], users = [], options = {}) {
     enriched.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   } else if (sort === 'views') {
     enriched.sort((a, b) => b.views - a.views);
+  } else if (sort === 'reactions') {
+    enriched.sort((a, b) => (b.reactionCount || 0) - (a.reactionCount || 0));
   } else if (sort === 'event') {
     enriched.sort((a, b) => new Date(b.eventDate) - new Date(a.eventDate));
   } else if (sort === 'recipient') {
@@ -499,7 +520,10 @@ export function listAdminWishesEnriched(wishes = [], users = [], options = {}) {
       expired: enriched.filter(w => w.lifecycleStatus === 'expired').length,
       flagged: enriched.filter(w => w.isFlagged || w.moderationStatus === 'flagged').length,
       suspended: enriched.filter(w => w.moderationStatus === 'suspended').length,
-      vip: enriched.filter(w => w.tier === 'vip').length
+      vip: enriched.filter(w => w.tier === 'vip').length,
+      opened: enriched.filter(w => w.views > 0 || w.firstViewedAt).length,
+      totalViews: enriched.reduce((sum, w) => sum + (w.views || 0), 0),
+      totalReactions: enriched.reduce((sum, w) => sum + (w.reactionCount || 0), 0)
     }
   };
 }

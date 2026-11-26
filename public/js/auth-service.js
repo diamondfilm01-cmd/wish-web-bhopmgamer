@@ -109,6 +109,8 @@
     try {
       localStorage.removeItem(STORAGE_KEY_USER);
       localStorage.removeItem("wishmagic_user");
+      localStorage.removeItem("wm_session_token");
+      localStorage.removeItem("wishmagic_auth_session");
       localStorage.removeItem("wm_admin_session_token");
       localStorage.removeItem("wishmagic_admin_token");
       localStorage.removeItem("clay_admin_token");
@@ -177,15 +179,17 @@
           cache: "no-store",
           headers
         });
+        const data = await response.json().catch(() => ({}));
         try {
-          const hdrToken = response.headers && response.headers.get ? response.headers.get("X-WishMagic-Admin-Session") : null;
+          const hdrToken = (response.headers && response.headers.get ? response.headers.get("X-WishMagic-Admin-Session") : null) || data?.token || data?.data?.token;
           if (hdrToken) {
+            localStorage.setItem("wm_session_token", hdrToken);
             localStorage.setItem("wm_admin_session_token", hdrToken);
             localStorage.setItem("clay_admin_token", hdrToken);
+            localStorage.setItem("wishmagic_auth_session", JSON.stringify({ token: hdrToken }));
           }
         } catch (_) {
         }
-        const data = await response.json().catch(() => ({}));
         const user = data?.data?.user || data?.user || null;
         if (response.ok && data?.success === true && (data?.isAuthenticated === true || data?.data?.isAuthenticated === true) && user) {
           return user;
@@ -242,8 +246,10 @@
         try {
           const hdrToken = (response.headers && response.headers.get ? response.headers.get("X-WishMagic-Admin-Session") : null) || data?.token || data?.data?.token;
           if (hdrToken) {
+            localStorage.setItem("wm_session_token", hdrToken);
             localStorage.setItem("wm_admin_session_token", hdrToken);
             localStorage.setItem("clay_admin_token", hdrToken);
+            localStorage.setItem("wishmagic_auth_session", JSON.stringify({ token: hdrToken }));
           }
         } catch (_) {
         }
@@ -387,7 +393,11 @@
       return currentUser ? { ...currentUser } : null;
     },
     getSession() {
-      return currentUser ? { userId: currentUser.id, authenticated: true, user: { ...currentUser } } : null;
+      let token = "";
+      try {
+        token = localStorage.getItem("wm_session_token") || localStorage.getItem("wm_admin_session_token") || localStorage.getItem("wishmagic_admin_token") || "";
+      } catch (_) {}
+      return currentUser ? { userId: currentUser.id, authenticated: true, token, user: { ...currentUser } } : null;
     },
     isAuthenticated() {
       if (IS_ADMIN_STUDIO) {
@@ -777,10 +787,223 @@
           </div>
         `;
       });
+      renderNavbarNotifications();
       return;
     }
     navContainers.forEach((container) => renderLoginButton(container));
+    renderNavbarNotifications();
   }
+
+  let _notifPollTimer = null;
+  let _cachedNotifs = [];
+  let _cachedUnread = 0;
+
+  function escapeNotifHtml(str) {
+    return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function formatNotifRelTime(iso) {
+    if (!iso) return "Just now";
+    try {
+      const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1e3));
+      if (diffSec < 60) return "Just now";
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `${diffMin}m ago`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr < 24) return `${diffHr}h ago`;
+      return `${Math.floor(diffHr / 24)}d ago`;
+    } catch (_) {
+      return "Recently";
+    }
+  }
+
+  function getNotifHeaders() {
+    const headers = { "Accept": "application/json", "Content-Type": "application/json" };
+    try {
+      const tok = localStorage.getItem("wm_session_token") || localStorage.getItem("wm_admin_session_token") || localStorage.getItem("wishmagic_admin_token") || "";
+      if (tok) headers["Authorization"] = `Bearer ${tok}`;
+      if (currentUser && currentUser.id) {
+        headers["x-user-id"] = currentUser.id;
+        headers["x-user-email"] = currentUser.email || "";
+      }
+    } catch (_) {}
+    return headers;
+  }
+
+  function renderNavbarNotifications() {
+    const containers = document.querySelectorAll('[data-purpose="navbar-notifications"]');
+    if (!containers || containers.length === 0) return;
+    if (authState !== AUTH_STATE.AUTHENTICATED || !currentUser) {
+      containers.forEach((c) => { c.innerHTML = ""; });
+      if (_notifPollTimer) {
+        clearInterval(_notifPollTimer);
+        _notifPollTimer = null;
+      }
+      return;
+    }
+    containers.forEach((container) => {
+      if (!container.querySelector("#wishmagic-notification-bell-btn")) {
+        container.innerHTML = `
+          <div class="relative inline-flex items-center" id="wishmagic-notification-wrapper">
+            <button type="button" id="wishmagic-notification-bell-btn" onclick="window.toggleNotificationPopover(event)" class="relative w-8 h-8 sm:w-8.5 sm:h-8.5 rounded-full bg-[#f4effc] hover:bg-[#ebe1fa] border border-[#d6c8f2] text-[#4c1d95] flex items-center justify-center transition-all cursor-pointer active:scale-95 shadow-xs" title="Replies &amp; Wish Notifications" aria-label="Notifications">
+              <span class="material-symbols-outlined text-[18px]">notifications</span>
+              <span id="wishmagic-notification-badge" class="hidden absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-gradient-to-r from-[#ff2a85] to-[#ec4899] text-white text-[10px] font-black flex items-center justify-center shadow-sm border border-white">0</span>
+            </button>
+            <div id="wishmagic-notification-popover" class="hidden absolute right-0 top-full mt-2.5 w-80 sm:w-96 max-w-[calc(100vw-20px)] rounded-2xl bg-white border-2 border-[#d6c8f2] shadow-[0_24px_60px_rgba(26,15,48,0.28)] z-[9999999] overflow-hidden text-left" onclick="event.stopPropagation()">
+              <div class="px-4 py-3 bg-[#f7f3fe] border-b border-[#e2d6f8] flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="text-base">💌</span>
+                  <div>
+                    <div class="text-xs font-extrabold text-[#1a0f30]">Replies &amp; Wish Activity</div>
+                    <div class="text-[10px] text-[#6d28d9] font-semibold">Live opens &amp; recipient thank-you notes</div>
+                  </div>
+                </div>
+                <button type="button" onclick="window.markAllNavbarNotificationsRead(event)" class="text-[10px] font-extrabold text-[#ec4899] hover:underline cursor-pointer">
+                  Mark all read
+                </button>
+              </div>
+              <div id="wishmagic-notification-list" class="max-h-80 overflow-y-auto divide-y divide-[#f0e9fc]">
+                <div class="p-5 text-center text-xs text-slate-500 font-semibold">Loading activity...</div>
+              </div>
+              <div class="px-4 py-2.5 bg-[#faf8ff] border-t border-[#e2d6f8] flex items-center justify-between">
+                <a href="/my-wishes.html" class="text-[11px] font-extrabold text-[#6d28d9] hover:text-[#ec4899] flex items-center gap-1">
+                  <span>View All Wishes &amp; Insights</span>
+                  <span>→</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    });
+    window2.refreshNavbarNotifications();
+    if (!_notifPollTimer) {
+      _notifPollTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.visibilityState === "visible" && authState === AUTH_STATE.AUTHENTICATED) {
+          window2.refreshNavbarNotifications();
+        }
+      }, 30000);
+    }
+  }
+
+  function updateNotificationDOM() {
+    const badges = document.querySelectorAll("#wishmagic-notification-badge");
+    badges.forEach((b) => {
+      if (_cachedUnread > 0) {
+        b.textContent = _cachedUnread > 9 ? "9+" : String(_cachedUnread);
+        b.classList.remove("hidden");
+      } else {
+        b.classList.add("hidden");
+      }
+    });
+    const listEls = document.querySelectorAll("#wishmagic-notification-list");
+    listEls.forEach((listEl) => {
+      if (!_cachedNotifs || _cachedNotifs.length === 0) {
+        listEl.innerHTML = `
+          <div class="p-6 text-center space-y-1.5">
+            <div class="text-2xl">✨</div>
+            <div class="text-xs font-extrabold text-[#1a0f30]">No replies or activity yet</div>
+            <p class="text-[11px] text-slate-500">When your recipient opens your wish or sends a ❤️ thank-you note, you'll see it right here!</p>
+          </div>
+        `;
+        return;
+      }
+      listEl.innerHTML = _cachedNotifs.slice(0, 15).map((n) => {
+        const isUnread = !n.readAt && !n.read_at && !n.isRead;
+        const type = String(n.type || "");
+        const emojiIcon = type === "wish_reaction" ? "❤️" : type === "wish_opened" ? "👀" : n.icon === "lock_open" ? "🔓" : "✨";
+        const targetUrl = n.actionUrl || n.action_url || "/my-wishes.html";
+        return `
+          <div onclick="window.handleNavbarNotificationClick('${escapeNotifHtml(n.id)}', '${escapeNotifHtml(targetUrl)}')" class="px-4 py-3 hover:bg-[#f7f3fe] transition cursor-pointer flex items-start gap-3 ${isUnread ? "bg-pink-50/50" : "bg-white"}">
+            <div class="w-8 h-8 rounded-full bg-gradient-to-br from-pink-100 to-purple-100 border border-pink-200 flex items-center justify-center text-sm flex-shrink-0 mt-0.5">
+              ${emojiIcon}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-extrabold text-[#1a0f30] truncate">${escapeNotifHtml(n.title || "Wish Update")}</span>
+                <span class="text-[10px] font-semibold text-purple-600 flex-shrink-0">${formatNotifRelTime(n.createdAt || n.created_at)}</span>
+              </div>
+              <p class="text-[11px] text-slate-600 mt-0.5 leading-snug break-words">${escapeNotifHtml(n.message || "")}</p>
+            </div>
+            ${isUnread ? '<span class="w-2 h-2 rounded-full bg-[#ec4899] flex-shrink-0 mt-2"></span>' : ""}
+          </div>
+        `;
+      }).join("");
+    });
+  }
+
+  window2.refreshNavbarNotifications = async function() {
+    if (authState !== AUTH_STATE.AUTHENTICATED || !currentUser) return;
+    try {
+      const res = await fetch("/api/notifications?limit=15", {
+        method: "GET",
+        headers: getNotifHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const payload = data.data || data || {};
+      if (Array.isArray(payload.notifications)) {
+        _cachedNotifs = payload.notifications;
+        _cachedUnread = Number(payload.unreadCount ?? _cachedNotifs.filter((n) => !n.readAt && !n.read_at && !n.isRead).length);
+        updateNotificationDOM();
+      }
+    } catch (_) {}
+  };
+
+  window2.toggleNotificationPopover = function(e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    const menu = document.getElementById("account-dropdown-menu");
+    if (menu) menu.classList.add("hidden");
+    const mob = document.getElementById("wm-mobile-nav-drawer");
+    if (mob) mob.classList.add("hidden");
+    const pop = document.getElementById("wishmagic-notification-popover");
+    if (!pop) return;
+    const willOpen = pop.classList.contains("hidden");
+    if (willOpen) {
+      pop.classList.remove("hidden");
+      window2.refreshNavbarNotifications();
+    } else {
+      pop.classList.add("hidden");
+    }
+  };
+
+  window2.markAllNavbarNotificationsRead = async function(e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    try {
+      await fetch("/api/notifications/mark-all-read", {
+        method: "POST",
+        headers: getNotifHeaders(),
+        credentials: "include"
+      });
+      _cachedNotifs = _cachedNotifs.map((n) => ({ ...n, readAt: new Date().toISOString(), isRead: true }));
+      _cachedUnread = 0;
+      updateNotificationDOM();
+    } catch (_) {}
+  };
+
+  window2.handleNavbarNotificationClick = async function(notifId, actionUrl) {
+    try {
+      if (notifId) {
+        fetch(`/api/notifications/${encodeURIComponent(notifId)}/read`, {
+          method: "POST",
+          headers: getNotifHeaders(),
+          credentials: "include"
+        }).catch(() => {});
+      }
+    } catch (_) {}
+    const pop = document.getElementById("wishmagic-notification-popover");
+    if (pop) pop.classList.add("hidden");
+    window2.location.href = actionUrl || "/my-wishes.html";
+  };
+
   window2.handleAdminPortalClick = function(e) {
     if (e) {
       e.preventDefault();
@@ -797,13 +1020,13 @@
       e.preventDefault();
       e.stopPropagation();
     }
+    const notif = document.getElementById("wishmagic-notification-popover");
+    if (notif) notif.classList.add("hidden");
     if (typeof window2.closeAllHeaderDropdowns === "function") {
       window2.closeAllHeaderDropdowns("account-dropdown-menu");
     } else {
       const mob = document.getElementById("wm-mobile-nav-drawer");
       if (mob) mob.classList.add("hidden");
-      const notif = document.getElementById("wishmagic-notification-popover");
-      if (notif) notif.classList.add("hidden");
     }
     const menu = document.getElementById("account-dropdown-menu");
     if (!menu) return;
@@ -826,6 +1049,11 @@
     const menu = document.getElementById("account-dropdown-menu");
     if (menu && !menu.classList.contains("hidden") && wrapper && !wrapper.contains(e.target)) {
       menu.classList.add("hidden");
+    }
+    const notifWrap = document.getElementById("wishmagic-notification-wrapper");
+    const notifPop = document.getElementById("wishmagic-notification-popover");
+    if (notifPop && !notifPop.classList.contains("hidden") && (!notifWrap || !notifWrap.contains(e.target))) {
+      notifPop.classList.add("hidden");
     }
   });
   document.addEventListener("DOMContentLoaded", () => {

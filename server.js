@@ -36,6 +36,20 @@ import {
 import {
   normalizeRelationshipIdentifier
 } from './src/template-protocol-schema.js';
+import crypto from 'crypto';
+import {
+  ALLOWED_REACTION_EMOJIS,
+  isSocialCrawlerUserAgent,
+  verifyWishPasscode,
+  createWishUnlockToken,
+  verifyWishUnlockToken,
+  processWishPrivacyLock,
+  stripSecretPinFromCustomData,
+  evaluateWishAccessLock,
+  buildWishSocialPreviewMeta,
+  validateReactionPayload,
+  summarizeWishReactions
+} from './src/wish-engagement-engine.js';
 import {
   validateUtpManifest,
   validateAdminTemplateConfiguration
@@ -322,6 +336,8 @@ const DATA_DIR = path.join(__dirname, 'data');
 const TEMPLATES_FILE = path.join(DATA_DIR, 'templates.json');
 const TEMPLATE_VERSIONS_FILE = path.join(DATA_DIR, 'template_versions.json');
 const WISHES_FILE = path.join(DATA_DIR, 'wishes.json');
+const WISH_REACTIONS_FILE = path.join(DATA_DIR, 'wish_reactions.json');
+const WISH_UNLOCK_SECRET = process.env.SESSION_SECRET || process.env.ADMIN_SESSION_SECRET || 'wishmagic-unlock-signing-key';
 const MEDIA_FILE = path.join(DATA_DIR, 'media.json');
 const CATEGORIES_FILE = path.join(DATA_DIR, 'categories.json');
 const EVENTS_FILE = path.join(DATA_DIR, 'events.json');
@@ -1635,6 +1651,81 @@ function saveWishes(wishes) {
   fs.writeFileSync(WISHES_FILE, JSON.stringify(wishes, null, 2), 'utf8');
 }
 
+function getWishReactions() {
+  try {
+    if (!fs.existsSync(WISH_REACTIONS_FILE)) {
+      fs.writeFileSync(WISH_REACTIONS_FILE, '[]', 'utf8');
+      return [];
+    }
+    const parsed = JSON.parse(fs.readFileSync(WISH_REACTIONS_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveWishReactions(reactions) {
+  fs.writeFileSync(WISH_REACTIONS_FILE, JSON.stringify(reactions, null, 2), 'utf8');
+}
+
+function stripSensitiveLockFields(w) {
+  if (!w || typeof w !== 'object') return w;
+  const { lock_pin_hash, lock_pin_salt, lockPinHash, lockPinSalt, ...safe } = w;
+  return safe;
+}
+
+function enrichWishWithEngagement(w, allReactions = null) {
+  const reactions = allReactions
+    ? allReactions.filter(r => r.wish_id === w.id || r.wishId === w.id)
+    : getWishReactions().filter(r => r.wish_id === w.id || r.wishId === w.id);
+  const summary = summarizeWishReactions(reactions);
+  const totalSecs = Number(w.total_view_seconds || w.totalViewSeconds || 0);
+  const sessions = Number(w.view_sessions || w.viewSessions || 0);
+  const viewsNum = Number(w.views || 0);
+  const avgSecs = sessions > 0
+    ? Math.round(totalSecs / sessions)
+    : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0);
+  const safe = stripSensitiveLockFields(w);
+  return {
+    ...safe,
+    firstViewedAt: w.first_viewed_at || w.firstViewedAt || null,
+    lastViewedAt: w.last_viewed_at || w.lastViewedAt || null,
+    totalViewSeconds: totalSecs,
+    viewSessions: sessions,
+    avgViewSeconds: avgSecs,
+    isPinLocked: Boolean(w.lock_pin_hash || w.lockPinHash),
+    pinHint: w.lock_pin_hint || w.lockPinHint || (w.customData && (w.customData.surpriseLock?.pinHint || w.customData.privacyLock?.pinHint)) || '',
+    unlockAt: w.unlock_at || w.unlockAt || (w.customData && (w.customData.surpriseLock?.unlockAt || w.customData.privacyLock?.unlockAt)) || '',
+    reactionCount: summary.totalReactions,
+    emojiCounts: summary.emojiCounts,
+    latestReactions: summary.latestReactions
+  };
+}
+
+function pushWishInAppNotification({ userId, type, title, message, actionUrl = '/my-wishes', icon = 'notifications', severity = 'success', createdAt }) {
+  if (!userId) return;
+  try {
+    const notifs = getNotifications();
+    notifs.unshift({
+      id: `ntf_${type}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      userId,
+      user_id: userId,
+      type,
+      title,
+      message,
+      actionUrl,
+      action_url: actionUrl,
+      readAt: null,
+      read_at: null,
+      icon,
+      severity,
+      createdAt: createdAt || new Date().toISOString(),
+      created_at: createdAt || new Date().toISOString()
+    });
+    saveNotifications(notifs);
+  } catch (_) {}
+}
+
 // Helper: Slugify string
 const RESERVED_SLUGS = new Set([
   'admin', 'login', 'signup', 'register', 'dashboard', 'settings',
@@ -2301,6 +2392,7 @@ app.get('/api/auth/session', (req, res) => {
   res.json({
     success: true,
     user: req.user,
+    token: (req.user && req.sessionToken) ? req.sessionToken : undefined,
     isAuthenticated: Boolean(req.user)
   });
 });
@@ -2455,6 +2547,7 @@ app.post('/api/auth/signin', (req, res) => {
     res.json({
       success: true,
       user: target,
+      token,
       requestId,
       deletionTimerCancelled,
       accountRestored: deletionTimerCancelled,
@@ -4033,7 +4126,287 @@ app.get('/api/admin/analytics/export', (req, res) => {
     res.status(400).json({ success: false, error: { code: err.code || 'EXPORT_ERROR', message: err.message } });
   }
 });
-app.get('/api/public/wishes/:slug', (req, res) => {
+// API: Authenticated Creator View Analytics & Reactions
+app.get('/api/wishes/:id/reactions', (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ success: false, error: { code: 'AUTH_REQUIRED', message: 'Authentication required' } });
+  }
+  const targetId = String(req.params.id || '').trim();
+  const wishes = getWishes();
+  const wish = wishes.find(w => w.id === targetId || w.slug === targetId);
+  if (!wish) {
+    return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Wish not found' } });
+  }
+  const isAdmin = Boolean(req.user.role === 'admin' || req.user.isAdmin);
+  if (wish.userId && wish.userId !== req.user.id && !isAdmin) {
+    return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Access denied' } });
+  }
+  const list = getWishReactions()
+    .filter(r => r.wish_id === wish.id || r.wishId === wish.id)
+    .sort((a, b) => new Date(b.created_at || b.createdAt || 0) - new Date(a.created_at || a.createdAt || 0));
+  const summary = summarizeWishReactions(list);
+  const totalSecs = Number(wish.total_view_seconds || wish.totalViewSeconds || 0);
+  const sessions = Number(wish.view_sessions || wish.viewSessions || 0);
+  const viewsNum = Number(wish.views || 0);
+  const avgSecs = sessions > 0 ? Math.round(totalSecs / sessions) : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0);
+  return res.json({
+    success: true,
+    wishId: wish.id,
+    views: viewsNum,
+    firstViewedAt: wish.first_viewed_at || wish.firstViewedAt || null,
+    lastViewedAt: wish.last_viewed_at || wish.lastViewedAt || null,
+    totalViewSeconds: totalSecs,
+    viewSessions: sessions,
+    avgViewSeconds: avgSecs,
+    totalReactions: summary.totalReactions,
+    emojiCounts: summary.emojiCounts,
+    reactions: list.slice(0, 100).map(r => ({
+      id: r.id,
+      emoji: r.emoji || '❤️',
+      replyName: r.reply_name || r.replyName || '',
+      replyMessage: r.reply_message || r.replyMessage || '',
+      createdAt: r.created_at || r.createdAt || ''
+    }))
+  });
+});
+
+// API: Public Wish PIN Unlock Verification
+app.post('/api/public/wishes/:slug/unlock', async (req, res) => {
+  try {
+    const query = String(req.params.slug || '').trim();
+    const wishes = getWishes();
+    const wish = wishes.find(w => w.slug === query || w.id === query || w.id === 'wm_' + query);
+    if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.isDraft)) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Celebration wish not found' } });
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let customData = { ...(wish.customData || {}) };
+    const preCheck = evaluateWishAccessLock(wish, customData, { isOwner: false, hasValidUnlockToken: false, nowMs });
+    if (preCheck.lockType === 'countdown') {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'STILL_TIME_LOCKED', message: 'This surprise is scheduled to unlock later.' },
+        unlockAt: preCheck.unlockAt,
+        serverNow: preCheck.serverNow
+      });
+    }
+    const submittedPin = String((req.body && (req.body.pin || req.body.passcode)) || '').trim();
+    const pinHash = wish.lock_pin_hash || wish.lockPinHash || '';
+    const pinSalt = wish.lock_pin_salt || wish.lockPinSalt || '';
+    const pinHint = wish.lock_pin_hint || wish.lockPinHint || '';
+    if (pinHash) {
+      const validPin = await verifyWishPasscode(submittedPin, pinSalt, pinHash);
+      if (!validPin) {
+        return res.status(401).json({
+          success: false,
+          error: { code: 'INVALID_PIN', message: 'Incorrect secret passcode. Please try again.' },
+          pinHint
+        });
+      }
+    }
+    const isFirstView = Number(wish.views || 0) === 0;
+    wish.views = Number(wish.views || 0) + 1;
+    if (!wish.first_viewed_at && !wish.firstViewedAt) {
+      wish.first_viewed_at = nowIso;
+      wish.firstViewedAt = nowIso;
+    }
+    wish.last_viewed_at = nowIso;
+    wish.lastViewedAt = nowIso;
+    saveWishes(wishes);
+
+    const unlockToken = await createWishUnlockToken(wish.id, WISH_UNLOCK_SECRET);
+    const eventDate = wish.eventDate || wish.event_date || customData.event_date || customData.eventDate || new Date().toISOString().split('T')[0];
+    const recipientName = customData.recipient_name || customData.recipientName || wish.recipientName || wish.recipient_name || 'Someone Special';
+    const buyerName = customData.sender_name || customData.senderName || wish.buyerName || wish.buyer_name || 'A Loved One';
+    customData = stripSecretPinFromCustomData(customData);
+    customData.recipient_name = recipientName;
+    customData.recipientName = recipientName;
+    customData.sender_name = buyerName;
+    customData.senderName = buyerName;
+    customData.event_date = eventDate;
+
+    if (isFirstView && wish.userId) {
+      pushWishInAppNotification({
+        userId: wish.userId,
+        type: 'wish_opened',
+        title: `${recipientName} unlocked your wish!`,
+        message: `Your secret surprise for ${recipientName} was just unlocked and opened.`,
+        actionUrl: '/my-wishes',
+        icon: 'lock_open',
+        severity: 'success',
+        createdAt: nowIso
+      });
+    }
+
+    const templates = getTemplates();
+    const template = templates.find(t => t.id === wish.templateId) || null;
+    const pinnedSnap = wish.publishedConfigSnapshot || customData._publishedConfigSnapshot || null;
+    if (pinnedSnap) {
+      customData = sanitizeCustomerWishDataAgainstConfig(customData, pinnedSnap);
+      delete customData._publishedConfigSnapshot;
+    }
+    const lifecycleStatus = computeWishStatus(wish);
+    return res.json({
+      success: true,
+      unlocked: true,
+      unlockToken,
+      wish: {
+        ...stripSensitiveLockFields(wish),
+        recipientName,
+        buyerName,
+        eventDate,
+        lifecycleStatus,
+        isOwner: false,
+        locked: false,
+        customData,
+        effectiveConfig: pinnedSnap || undefined
+      },
+      template
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// API: Public Recipient Reaction & Thank-You Reply
+app.post('/api/public/wishes/:slug/reactions', async (req, res) => {
+  try {
+    const query = String(req.params.slug || '').trim();
+    const wishes = getWishes();
+    const wish = wishes.find(w => w.slug === query || w.id === query || w.id === 'wm_' + query);
+    if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.isDraft)) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Celebration wish not found' } });
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const customData = wish.customData || {};
+    const unlockToken = String((req.body && req.body.unlockToken) || req.headers['x-wish-unlock-token'] || '').trim();
+    const hasValidUnlockToken = unlockToken ? await verifyWishUnlockToken(unlockToken, wish.id, WISH_UNLOCK_SECRET) : false;
+    const lockCheck = evaluateWishAccessLock(wish, customData, { isOwner: false, hasValidUnlockToken, nowMs });
+    if (lockCheck.locked) {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'WISH_LOCKED', message: 'Please unlock this surprise before sending a reaction.' },
+        lockType: lockCheck.lockType
+      });
+    }
+    const validation = validateReactionPayload(req.body || {});
+    if (!validation.ok) {
+      return res.status(400).json({ success: false, error: { code: validation.code, message: validation.message } });
+    }
+    const clientIp = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').toString().split(',')[0].trim();
+    const ipHash = crypto.createHash('sha256').update(`${wish.id}:${clientIp}`).digest('hex').slice(0, 24);
+    const allReactions = getWishReactions();
+    const oneHourAgoMs = nowMs - 3600 * 1000;
+    const recentCount = allReactions.filter(r =>
+      (r.wish_id === wish.id || r.wishId === wish.id) &&
+      r.ip_hash === ipHash &&
+      new Date(r.created_at || r.createdAt || 0).getTime() > oneHourAgoMs
+    ).length;
+    if (recentCount >= 5) {
+      return res.status(429).json({
+        success: false,
+        error: { code: 'RATE_LIMITED', message: 'You have already sent your thank-you reaction! Please try again later.' }
+      });
+    }
+    const reactionId = `rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const recipientLabel = validation.replyName || customData.recipient_name || wish.recipientName || 'Your recipient';
+    const record = {
+      id: reactionId,
+      wish_id: wish.id,
+      emoji: validation.emoji,
+      reply_name: recipientLabel,
+      reply_message: validation.replyMessage,
+      ip_hash: ipHash,
+      created_at: nowIso
+    };
+    allReactions.unshift(record);
+    saveWishReactions(allReactions);
+
+    if (wish.userId) {
+      const notifMsg = validation.replyMessage
+        ? `${recipientLabel} reacted ${validation.emoji}: "${validation.replyMessage.slice(0, 140)}"`
+        : `${recipientLabel} loved your wish and reacted with ${validation.emoji}!`;
+      pushWishInAppNotification({
+        userId: wish.userId,
+        type: 'wish_reaction',
+        title: `${recipientLabel} reacted ${validation.emoji} to your wish!`,
+        message: notifMsg,
+        actionUrl: '/my-wishes',
+        icon: 'favorite',
+        severity: 'success',
+        createdAt: nowIso
+      });
+    }
+
+    const wishReactions = allReactions.filter(r => r.wish_id === wish.id || r.wishId === wish.id);
+    const summary = summarizeWishReactions(wishReactions);
+    return res.status(201).json({
+      success: true,
+      reaction: {
+        id: reactionId,
+        emoji: validation.emoji,
+        replyName: recipientLabel,
+        replyMessage: validation.replyMessage,
+        createdAt: nowIso
+      },
+      summary
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// API: Public Recipient Reactions Summary (No Private Notes Exposed)
+app.get('/api/public/wishes/:slug/reactions', (req, res) => {
+  const query = String(req.params.slug || '').trim();
+  const wishes = getWishes();
+  const wish = wishes.find(w => w.slug === query || w.id === query || w.id === 'wm_' + query);
+  if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.isDraft)) {
+    return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Celebration wish not found' } });
+  }
+  const wishReactions = getWishReactions().filter(r => r.wish_id === wish.id || r.wishId === wish.id);
+  const summary = summarizeWishReactions(wishReactions);
+  return res.json({
+    success: true,
+    totalReactions: summary.totalReactions,
+    emojiCounts: summary.emojiCounts
+  });
+});
+
+// API: Public Recipient View Duration Beacon (Creator View Analytics)
+app.post('/api/public/wishes/:slug/engagement', (req, res) => {
+  const query = String(req.params.slug || '').trim();
+  const wishes = getWishes();
+  const wish = wishes.find(w => w.slug === query || w.id === query || w.id === 'wm_' + query);
+  if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.isDraft)) {
+    return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Celebration wish not found' } });
+  }
+  const ua = req.headers['user-agent'] || '';
+  const isOwner = Boolean(req.user && (req.user.id === wish.userId || req.user.role === 'admin'));
+  if (isSocialCrawlerUserAgent(ua) || isOwner) {
+    return res.json({ success: true, recorded: false });
+  }
+  const body = req.body || {};
+  const deltaSec = Math.max(0, Math.min(1800, Math.round(Number(body.durationSeconds || body.deltaSeconds || 0))));
+  const isNewSession = Boolean(body.isNewSession);
+  if (deltaSec >= 1) {
+    const nowIso = new Date().toISOString();
+    wish.total_view_seconds = Number(wish.total_view_seconds || wish.totalViewSeconds || 0) + deltaSec;
+    wish.totalViewSeconds = wish.total_view_seconds;
+    if (isNewSession) {
+      wish.view_sessions = Number(wish.view_sessions || wish.viewSessions || 0) + 1;
+      wish.viewSessions = wish.view_sessions;
+    }
+    wish.last_viewed_at = nowIso;
+    wish.lastViewedAt = nowIso;
+    saveWishes(wishes);
+  }
+  return res.json({ success: true, recorded: deltaSec >= 1, durationSeconds: deltaSec });
+});
+
+app.get('/api/public/wishes/:slug', async (req, res) => {
   const query = (req.params.slug || '').trim();
   const wishes = getWishes();
   const wish = wishes.find(w => w.slug === query || w.id === query || w.id === 'wm_' + query);
@@ -4046,21 +4419,89 @@ app.get('/api/public/wishes/:slug', (req, res) => {
     return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Celebration wish not found or is currently an unpublished draft.' } });
   }
 
-  // Increment view count
-  wish.views = (wish.views || 0) + 1;
-  saveWishes(wishes);
-
   const templates = getTemplates();
   const template = templates.find(t => t.id === wish.templateId);
   const lifecycleStatus = computeWishStatus(wish);
 
   const isOwner = Boolean(req.user && (req.user.id === wish.userId || req.user.role === 'admin'));
-  let customData = { ...(wish.customData || {}) };
+  const isCreatorPreviewReq = req.query.creatorPreview === '1' || req.query.preview === 'true';
+  const ua = req.headers['user-agent'] || '';
+  const isBot = isSocialCrawlerUserAgent(ua);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
+  let customData = { ...(wish.customData || {}) };
   const eventDate = wish.eventDate || wish.event_date || customData.event_date || customData.eventDate || new Date().toISOString().split('T')[0];
   const recipientName = customData.recipient_name || customData.recipientName || wish.recipientName || wish.recipient_name || 'Someone Special';
   const senderName = customData.sender_name || customData.senderName || wish.buyerName || wish.buyer_name || 'A Loved One';
 
+  const unlockToken = String(req.headers['x-wish-unlock-token'] || req.query.unlockToken || '').trim();
+  const hasValidUnlockToken = unlockToken ? await verifyWishUnlockToken(unlockToken, wish.id, WISH_UNLOCK_SECRET) : false;
+
+  const lockState = evaluateWishAccessLock(wish, customData, {
+    isOwner: isOwner && isCreatorPreviewReq,
+    hasValidUnlockToken,
+    nowMs
+  });
+
+  if (lockState.locked) {
+    return res.json({
+      success: true,
+      wish: {
+        id: wish.id,
+        slug: wish.slug,
+        recipientName,
+        buyerName: senderName,
+        eventDate,
+        templateId: wish.templateId,
+        templateName: wish.templateName || 'Special Celebration',
+        tier: wish.tier || 'free',
+        lifecycleStatus,
+        isOwner,
+        locked: true,
+        lockType: lockState.lockType,
+        pinRequired: Boolean(lockState.pinRequired),
+        pinHint: lockState.pinHint || '',
+        unlockAt: lockState.unlockAt || '',
+        serverNow: lockState.serverNow,
+        customData: {
+          recipient_name: recipientName,
+          sender_name: senderName,
+          event_date: eventDate,
+          theme: customData.theme || 'magical',
+          colors: customData.colors || undefined
+        }
+      },
+      template: null
+    });
+  }
+
+  // Increment genuine non-owner, non-bot views & track first/last opened timestamps
+  if (!isOwner && !isCreatorPreviewReq && !isBot) {
+    const isFirstView = Number(wish.views || 0) === 0;
+    wish.views = Number(wish.views || 0) + 1;
+    if (!wish.first_viewed_at && !wish.firstViewedAt) {
+      wish.first_viewed_at = nowIso;
+      wish.firstViewedAt = nowIso;
+    }
+    wish.last_viewed_at = nowIso;
+    wish.lastViewedAt = nowIso;
+    saveWishes(wishes);
+    if (isFirstView && wish.userId) {
+      pushWishInAppNotification({
+        userId: wish.userId,
+        type: 'wish_opened',
+        title: `${recipientName} opened your wish!`,
+        message: `Your celebration wish for ${recipientName} was just opened for the first time.`,
+        actionUrl: '/my-wishes',
+        icon: 'visibility',
+        severity: 'success',
+        createdAt: nowIso
+      });
+    }
+  }
+
+  customData = stripSecretPinFromCustomData(customData);
   customData.recipient_name = recipientName;
   customData.recipientName = recipientName;
   customData.sender_name = senderName;
@@ -4106,7 +4547,7 @@ app.get('/api/public/wishes/:slug', (req, res) => {
   res.json({
     success: true,
     wish: {
-      ...wish,
+      ...stripSensitiveLockFields(wish),
       recipientName,
       buyerName: senderName,
       customData,
@@ -4119,7 +4560,8 @@ app.get('/api/public/wishes/:slug', (req, res) => {
         actionsMap: pinnedSnap.actionsMap || {}
       } : undefined,
       lifecycleStatus,
-      isOwner
+      isOwner,
+      locked: false
     },
     template: publicTemplate
   });
@@ -10691,10 +11133,11 @@ app.delete('/api/admin/users/:userId', (req, res) => {
 // PART 30 — COMPLETE WISH MANAGEMENT & MODERATION API ENDPOINTS
 // ============================================================================
 
-// API: List celebration wishes with full moderation, lifecycle & creator details (Part 30)
+// API: List celebration wishes with full moderation, lifecycle & creator details (Part 30 + Part 54 Engagement)
 app.get('/api/admin/wishes', (req, res) => {
   try {
-    const wishes = getWishes();
+    const allReactions = getWishReactions();
+    const wishes = getWishes().map(w => enrichWishWithEngagement(w, allReactions));
     const users = getUsers();
     const result = listAdminWishesEnriched(wishes, users, req.query);
     res.json({ success: true, ...result });
@@ -10703,15 +11146,29 @@ app.get('/api/admin/wishes', (req, res) => {
   }
 });
 
-// API: Deep inspection of single celebration wish + asset integrity check (Part 30)
+// API: Deep inspection of single celebration wish + asset integrity check + engagement & reactions (Part 30 + Part 54)
 app.get('/api/admin/wishes/:wishId', async (req, res) => {
   try {
     const { wishId } = req.params;
     const wishes = getWishes();
-    const wish = wishes.find(w => w.id === wishId || w.slug === wishId);
-    if (!wish) {
+    const rawWish = wishes.find(w => w.id === wishId || w.slug === wishId);
+    if (!rawWish) {
       return res.status(404).json({ success: false, message: 'Wish not found' });
     }
+
+    const allReactions = getWishReactions();
+    const wish = enrichWishWithEngagement(rawWish, allReactions);
+    const wishReactions = allReactions
+      .filter(r => r.wish_id === wish.id || r.wishId === wish.id)
+      .sort((a, b) => new Date(b.created_at || b.createdAt || 0) - new Date(a.created_at || a.createdAt || 0))
+      .slice(0, 100)
+      .map(r => ({
+        id: r.id,
+        emoji: r.emoji || '❤️',
+        replyName: r.reply_name || r.replyName || '',
+        replyMessage: r.reply_message || r.replyMessage || '',
+        createdAt: r.created_at || r.createdAt || ''
+      }));
 
     const users = getUsers();
     const creator = users.find(u => u.id === (wish.userId || wish.user_id)) || null;
@@ -10731,6 +11188,7 @@ app.get('/api/admin/wishes/:wishId', async (req, res) => {
     res.json({
       success: true,
       wish,
+      reactions: wishReactions,
       creator,
       healthReport,
       auditLogs
@@ -14453,7 +14911,7 @@ app.get('/api/wishes/slug-availability', (req, res) => {
 });
 
 // API: Create a customized wish record
-app.post('/api/wishes', (req, res) => {
+app.post('/api/wishes', async (req, res) => {
   try {
     if (!req.user) {
       return res.status(401).json({
@@ -14639,6 +15097,19 @@ app.post('/api/wishes', (req, res) => {
       actionsMap: wishEffCfg.actionsMap
     };
     customData._publishedConfigSnapshot = publishedConfigSnapshot;
+    const rawPrivacyLockInput = req.body.privacyLock || req.body.surpriseLock || customData.surpriseLock || customData.privacyLock || null;
+    const lockResult = await processWishPrivacyLock(rawPrivacyLockInput, null);
+    if (!lockResult.ok) {
+      return res.status(400).json({
+        success: false,
+        error: { code: lockResult.code, message: lockResult.message },
+        message: lockResult.message
+      });
+    }
+    const cleanedCustomData = stripSecretPinFromCustomData(customData, lockResult.publicLockMeta);
+    for (const k of Object.keys(customData)) delete customData[k];
+    Object.assign(customData, cleanedCustomData);
+
     customData.templateId = templateId;
     customData.templateVersionId = templateVersionId;
     customData.template_version_id = templateVersionId;
@@ -14687,6 +15158,14 @@ app.post('/api/wishes', (req, res) => {
       status: wishStatus,
       isDraft,
       lock_version: 1,
+      lock_pin_hash: lockResult.lockPinHash,
+      lock_pin_salt: lockResult.lockPinSalt,
+      lock_pin_hint: lockResult.lockPinHint,
+      unlock_at: lockResult.unlockAt,
+      first_viewed_at: null,
+      last_viewed_at: null,
+      total_view_seconds: 0,
+      view_sessions: 0,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       views: 0
@@ -14730,7 +15209,7 @@ app.post('/api/wishes', (req, res) => {
       legacyUrl: `/wish.html?id=${wishId}`,
       lockVersion: 1,
       wish: {
-        ...newWish,
+        ...enrichWishWithEngagement(newWish, []),
         lock_version: 1,
         lifecycleStatus: isDraft ? 'draft' : computeWishStatus(newWish)
       }
@@ -14949,7 +15428,7 @@ app.post(['/api/wishes/:id/publish', '/api/wishes/publish'], (req, res) => {
 });
 
 // API: Update a wish (Ownership Verified)
-app.put('/api/wishes/:id', (req, res) => {
+app.put('/api/wishes/:id', async (req, res) => {
   try {
     if (!req.user) {
       return res.status(401).json({ success: false, error: { code: 'AUTH_REQUIRED', message: 'Authentication required.' } });
@@ -15029,6 +15508,25 @@ app.put('/api/wishes/:id', (req, res) => {
     const resolvedBuyerName = buyerName || (customData && (customData.sender_name || customData.senderName)) || current.buyerName;
     const resolvedEventDate = eventDate || (customData && (customData.event_date || customData.eventDate)) || current.eventDate;
 
+    const rawPutPrivacyLock = (req.body && (req.body.privacyLock || req.body.surpriseLock)) || (customData && (customData.surpriseLock || customData.privacyLock)) || null;
+    let putLockResult = null;
+    if (rawPutPrivacyLock) {
+      putLockResult = await processWishPrivacyLock(rawPutPrivacyLock, current);
+      if (!putLockResult.ok) {
+        return res.status(400).json({
+          success: false,
+          error: { code: putLockResult.code, message: putLockResult.message },
+          message: putLockResult.message
+        });
+      }
+    }
+    const mergedCd = customData
+      ? stripSecretPinFromCustomData(
+          { ...current.customData, ...customData, slug: targetSlug, customSlug: targetSlug, isDraft: updatedIsDraft },
+          putLockResult ? putLockResult.publicLockMeta : null
+        )
+      : (putLockResult ? stripSecretPinFromCustomData(current.customData || {}, putLockResult.publicLockMeta) : current.customData);
+
     wishes[idx] = {
       ...current,
       lock_version: nextLockVersion,
@@ -15038,7 +15536,11 @@ app.put('/api/wishes/:id', (req, res) => {
       eventDate: resolvedEventDate,
       status: updatedStatus,
       isDraft: updatedIsDraft,
-      customData: customData ? { ...current.customData, ...customData, slug: targetSlug, customSlug: targetSlug, isDraft: updatedIsDraft } : current.customData,
+      lock_pin_hash: putLockResult ? putLockResult.lockPinHash : (current.lock_pin_hash || ''),
+      lock_pin_salt: putLockResult ? putLockResult.lockPinSalt : (current.lock_pin_salt || ''),
+      lock_pin_hint: putLockResult ? putLockResult.lockPinHint : (current.lock_pin_hint || ''),
+      unlock_at: putLockResult ? putLockResult.unlockAt : (current.unlock_at || ''),
+      customData: mergedCd,
       updatedAt: new Date().toISOString()
     };
     saveWishes(wishes);
@@ -15047,7 +15549,7 @@ app.put('/api/wishes/:id', (req, res) => {
       wishId: wishes[idx].id,
       slug: targetSlug,
       canonicalUrl: `/w/${targetSlug}`,
-      wish: wishes[idx],
+      wish: enrichWishWithEngagement(wishes[idx]),
       lockVersion: nextLockVersion,
       message: 'Wish updated successfully'
     });
@@ -15124,11 +15626,12 @@ app.get('/api/wishes', (req, res) => {
       });
     }
 
+    const allReactions = getWishReactions();
     const annotated = wishes.map(w => {
       const isDraft = Boolean(w.status === 'draft' || w.isDraft || (w.customData && w.customData.isDraft));
       const lifecycleStatus = isDraft ? 'draft' : computeWishStatus(w);
       return {
-        ...w,
+        ...enrichWishWithEngagement(w, allReactions),
         status: isDraft ? 'draft' : (w.status || 'published'),
         isDraft,
         lifecycleStatus
@@ -15513,16 +16016,22 @@ app.get('/api/wishes/:id', (req, res) => {
     return res.status(403).json({ success: false, error: { code: 'WISH_SUSPENDED', message: 'This celebration wish has been suspended due to content moderation.' } });
   }
 
-  // Increment views
-  wish.views = (wish.views || 0) + 1;
-  saveWishes(wishes);
+  const isOwner = Boolean(req.user && (req.user.id === wish.userId || req.user.role === 'admin' || req.user.isAdmin));
+  const isBot = isSocialCrawlerUserAgent(req.headers['user-agent'] || '');
+  if (!isOwner && !isBot && wish.status !== 'draft' && !wish.isDraft) {
+    wish.views = Number(wish.views || 0) + 1;
+    const nowIso = new Date().toISOString();
+    if (!wish.first_viewed_at) wish.first_viewed_at = nowIso;
+    wish.last_viewed_at = nowIso;
+    saveWishes(wishes);
+  }
 
   const versionId = wish.templateVersionId || wish.template_version_id || (wish.customData && (wish.customData.templateVersionId || wish.customData.template_version_id));
   const template = getTemplateVersionById(versionId, wish.templateId);
 
   res.json({
     success: true,
-    wish,
+    wish: enrichWishWithEngagement(wish),
     template: template || null,
     publicUrl: `/w/${wish.slug || wish.id}`
   });
@@ -15748,107 +16257,103 @@ app.get(['/w/:id', '/wish/:id'], (req, res) => {
   const versionId = wish.templateVersionId || wish.template_version_id || (wish.customData && (wish.customData.templateVersionId || wish.customData.template_version_id));
   const template = getTemplateVersionById(versionId, wish.templateId);
   const customData = wish.customData || {};
-
-  const recipient = customData.recipient_name || customData.recipientName || wish.recipientName || 'Someone Special';
-  const sender = customData.sender_name || customData.senderName || wish.buyerName || 'Someone Special';
-  const occasion = (template && template.category) || customData.occasion || 'Celebration';
-
-  const pageTitle = `${recipient}'s Special ${occasion} Surprise ✨ | WishMagic`;
-  const metaDesc = `A personalized celebration website created with love by ${sender} for ${recipient}. Open this link to unwrap music, photographs, and cherished memories! 💖`;
-
   const baseUrl = `${req.protocol}://${req.get('host')}`;
-  const canonicalUrl = `${baseUrl}/w/${wish.slug || wish.id}`;
-
-  // Resolve cover photo / thumbnail
-  let coverPhoto = customData.cover_photo || customData.photo_1 || (customData.photos && customData.photos[0] && customData.photos[0].src);
-  if (!coverPhoto && template) {
-    coverPhoto = template.thumbnail || (template.previewImages && template.previewImages[0]);
-  }
-  if (!coverPhoto) coverPhoto = '/assets/file_ab2082.webp';
-  if (!coverPhoto.startsWith('http')) {
-    coverPhoto = `${baseUrl}${coverPhoto.startsWith('/') ? '' : '/'}${coverPhoto}`;
-  }
 
   // Owner searchEngineIndexing privacy preference check
   const privacyMap = getUserPrivacySettingsMap();
   const ownerPrivacy = (wish.userId || wish.user_id) ? privacyMap[wish.userId || wish.user_id] : null;
   const allowIndexing = ownerPrivacy ? Boolean(ownerPrivacy.searchEngineIndexing) : true;
 
-  const isPrivate = Boolean(wish.isPrivate || customData.isPrivate || customData.unlisted || !allowIndexing);
-  const robotsContent = isPrivate ? 'noindex, nofollow' : 'index, follow';
+  const ua = req.headers['user-agent'] || '';
+  const isBot = isSocialCrawlerUserAgent(ua);
+  const isCreatorPreviewReq = req.query.creatorPreview === '1' || req.query.preview === 'true';
+  const isOwnerSsr = Boolean(req.user && (req.user.id === wish.userId || req.user.role === 'admin' || req.user.isAdmin));
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
-  const safeRecipient = escapeServerHtml(recipient);
-  const safeSender = escapeServerHtml(sender);
-  const safeTitle = escapeServerHtml(pageTitle);
-  const safeDesc = escapeServerHtml(metaDesc);
-  const safeUrl = escapeServerHtml(canonicalUrl);
-  const safeImage = escapeServerHtml(coverPhoto);
+  const lockState = evaluateWishAccessLock(wish, customData, {
+    isOwner: isOwnerSsr && isCreatorPreviewReq,
+    hasValidUnlockToken: false,
+    nowMs
+  });
+
+  // Injects dynamic OpenGraph & Twitter preview cards: property="og:title" property="og:description" property="og:image" property="og:url" name="twitter:card" application/ld+json
+  const socialMeta = buildWishSocialPreviewMeta({
+    wish,
+    customData,
+    template,
+    origin: baseUrl,
+    lockState,
+    allowIndexing
+  });
+
+  // Record genuine human non-owner open on unlocked wishes (social preview crawlers excluded!)
+  if (!isBot && !isOwnerSsr && !isCreatorPreviewReq && !lockState.locked) {
+    const isFirstView = Number(wish.views || 0) === 0;
+    wish.views = Number(wish.views || 0) + 1;
+    if (!wish.first_viewed_at && !wish.firstViewedAt) {
+      wish.first_viewed_at = nowIso;
+      wish.firstViewedAt = nowIso;
+    }
+    wish.last_viewed_at = nowIso;
+    wish.lastViewedAt = nowIso;
+    saveWishes(wishes);
+    if (isFirstView && wish.userId) {
+      pushWishInAppNotification({
+        userId: wish.userId,
+        type: 'wish_opened',
+        title: `${socialMeta.recipientName} opened your wish!`,
+        message: `Your celebration wish for ${socialMeta.recipientName} was just opened for the first time.`,
+        actionUrl: '/my-wishes',
+        icon: 'visibility',
+        severity: 'success',
+        createdAt: nowIso
+      });
+    }
+  }
+
+  const safeCustomDataSsr = lockState.locked
+    ? {
+        recipient_name: socialMeta.recipientName,
+        sender_name: socialMeta.senderName,
+        event_date: wish.eventDate || customData.event_date || '',
+        theme: customData.theme || 'magical',
+        colors: customData.colors || undefined
+      }
+    : stripSecretPinFromCustomData(customData);
 
   const safePublicWish = {
     id: wish.id,
     slug: wish.slug,
-    recipientName: recipient,
-    buyerName: sender,
+    recipientName: socialMeta.recipientName,
+    buyerName: socialMeta.senderName,
     eventDate: wish.eventDate || customData.event_date || '',
     templateId: wish.templateId,
     templateVersionId: versionId || (template ? template.id : null),
     templateName: wish.templateName || (template ? template.name : 'Celebration Experience'),
     tier: wish.tier || 'free',
-    lifecycleStatus: wish.lifecycleStatus || 'active',
-    isOwner: false,
-    customData
+    lifecycleStatus: computeWishStatus(wish),
+    isOwner: isOwnerSsr,
+    locked: Boolean(lockState.locked),
+    lockType: lockState.lockType || null,
+    pinRequired: Boolean(lockState.pinRequired),
+    pinHint: lockState.pinHint || '',
+    unlockAt: lockState.unlockAt || '',
+    serverNow: lockState.serverNow,
+    customData: safeCustomDataSsr
   };
 
-  const seoMetas = `
-  <!-- Server-Side Generated SEO & Social Preview Tags (Stage 4) -->
-  <meta name="description" content="${safeDesc}"/>
-  <meta name="robots" content="${robotsContent}"/>
-  <link rel="canonical" href="${safeUrl}"/>
-
-  <!-- OpenGraph Metadata -->
-  <meta property="og:site_name" content="WishMagic"/>
-  <meta property="og:type" content="website"/>
-  <meta property="og:url" content="${safeUrl}"/>
-  <meta property="og:title" content="${safeTitle}"/>
-  <meta property="og:description" content="${safeDesc}"/>
-  <meta property="og:image" content="${safeImage}"/>
-  <meta property="og:image:alt" content="Celebration for ${safeRecipient}"/>
-
-  <!-- Twitter Card Metadata -->
-  <meta name="twitter:card" content="summary_large_image"/>
-  <meta name="twitter:url" content="${safeUrl}"/>
-  <meta name="twitter:title" content="${safeTitle}"/>
-  <meta name="twitter:description" content="${safeDesc}"/>
-  <meta name="twitter:image" content="${safeImage}"/>
-
-  <!-- Schema.org JSON-LD Structured Data -->
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "WebApplication",
-    "name": ${JSON.stringify(pageTitle)},
-    "description": ${JSON.stringify(metaDesc)},
-    "url": ${JSON.stringify(canonicalUrl)},
-    "applicationCategory": "LifestyleApplication",
-    "operatingSystem": "All",
-    "author": {
-      "@type": "Person",
-      "name": ${JSON.stringify(sender)}
-    }
-  }
-  </script>
-
+  const ssrHydrationScript = `
   <!-- Instant SSR Hydration Data -->
   <script>
-    window.__SSR_WISH_DATA__ = ${JSON.stringify({ wish: safePublicWish, template: template || null })};
-  </script>
-`;
+    window.__SSR_WISH_DATA__ = ${JSON.stringify({ wish: safePublicWish, template: lockState.locked ? null : (template || null) }).replace(/</g, '\u003c')};
+  </script>`;
 
   // Replace Title
-  htmlContent = htmlContent.replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`);
+  htmlContent = htmlContent.replace(/<title>.*?<\/title>/i, `<title>${socialMeta.safeTitle}</title>`);
 
-  // Inject Metas before </head>
-  htmlContent = htmlContent.replace('</head>', `${seoMetas}\n</head>`);
+  // Inject Dynamic OpenGraph Meta Tags & SSR Hydration Data before </head>
+  htmlContent = htmlContent.replace('</head>', `${socialMeta.metaHtml}\n${ssrHydrationScript}\n</head>`);
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(htmlContent);

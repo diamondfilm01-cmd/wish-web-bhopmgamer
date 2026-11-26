@@ -20,6 +20,19 @@ import {
   normalizeRelationshipIdentifier
 } from './template-protocol-schema.js';
 import {
+  ALLOWED_REACTION_EMOJIS,
+  isSocialCrawlerUserAgent,
+  processWishPrivacyLock,
+  stripSecretPinFromCustomData,
+  verifyWishPasscode,
+  createWishUnlockToken,
+  verifyWishUnlockToken,
+  evaluateWishAccessLock,
+  buildWishSocialPreviewMeta,
+  validateReactionPayload,
+  summarizeWishReactions
+} from './wish-engagement-engine.js';
+import {
   DEFAULT_FESTIVAL_TIMEZONE,
   DEFAULT_DAYS_BEFORE_FESTIVAL,
   DEFAULT_DAYS_AFTER_FESTIVAL,
@@ -1556,6 +1569,14 @@ async function verifyAndEnsureAuthSchema(db) {
             expiry_date TEXT,
             lifecycle_status TEXT DEFAULT 'active',
             views INTEGER NOT NULL DEFAULT 0,
+            first_viewed_at TEXT,
+            last_viewed_at TEXT,
+            total_view_seconds INTEGER NOT NULL DEFAULT 0,
+            view_sessions INTEGER NOT NULL DEFAULT 0,
+            lock_pin_hash TEXT DEFAULT '',
+            lock_pin_salt TEXT DEFAULT '',
+            lock_pin_hint TEXT DEFAULT '',
+            unlock_at TEXT DEFAULT '',
             custom_data TEXT NOT NULL DEFAULT '{}',
             payment TEXT,
             status TEXT NOT NULL DEFAULT 'published',
@@ -1576,6 +1597,14 @@ async function verifyAndEnsureAuthSchema(db) {
           { name: 'price', def: 'INTEGER DEFAULT 0' },
           { name: 'is_private', def: 'INTEGER DEFAULT 0' },
           { name: 'views', def: 'INTEGER DEFAULT 0' },
+          { name: 'first_viewed_at', def: 'TEXT' },
+          { name: 'last_viewed_at', def: 'TEXT' },
+          { name: 'total_view_seconds', def: 'INTEGER DEFAULT 0' },
+          { name: 'view_sessions', def: 'INTEGER DEFAULT 0' },
+          { name: 'lock_pin_hash', def: "TEXT DEFAULT ''" },
+          { name: 'lock_pin_salt', def: "TEXT DEFAULT ''" },
+          { name: 'lock_pin_hint', def: "TEXT DEFAULT ''" },
+          { name: 'unlock_at', def: "TEXT DEFAULT ''" },
           { name: 'buyer_name', def: 'TEXT' },
           { name: 'buyer_contact', def: 'TEXT' },
           { name: 'recipient_name', def: 'TEXT' },
@@ -1589,6 +1618,20 @@ async function verifyAndEnsureAuthSchema(db) {
           { name: 'updated_at', def: 'TEXT' }
         ]);
       }
+
+      // 5b. Wish Reactions & Thank-You Replies Table
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS wish_reactions (
+          id TEXT PRIMARY KEY,
+          wish_id TEXT NOT NULL,
+          emoji TEXT NOT NULL DEFAULT '❤️',
+          reply_name TEXT DEFAULT '',
+          reply_message TEXT DEFAULT '',
+          ip_hash TEXT DEFAULT '',
+          created_at TEXT NOT NULL
+        )
+      `).run().catch(() => {});
+      await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wish_reactions_wish_id ON wish_reactions(wish_id)`).run().catch(() => {});
 
       // 6. Templates Table
       if (!tableNames.has('templates')) {
@@ -8043,14 +8086,35 @@ export default {
           query += ' ORDER BY created_at DESC LIMIT 200';
 
           const rows = await env.DB.prepare(query).bind(...params).all();
+          const wishRows = rows.results || [];
 
-          const wishes = (rows.results || []).map(r => {
+          // Load reactions summary for returned wishes in one batched query
+          const reactionsByWishId = new Map();
+          if (wishRows.length > 0) {
+            try {
+              const ids = wishRows.map(r => r.id).filter(Boolean).slice(0, 100);
+              if (ids.length > 0) {
+                const placeholders = ids.map(() => '?').join(', ');
+                const rRows = await env.DB.prepare(
+                  `SELECT id, wish_id, emoji, reply_name, reply_message, created_at FROM wish_reactions WHERE wish_id IN (${placeholders}) ORDER BY created_at DESC LIMIT 500`
+                ).bind(...ids).all().catch(() => ({ results: [] }));
+                for (const rr of (rRows.results || [])) {
+                  if (!reactionsByWishId.has(rr.wish_id)) reactionsByWishId.set(rr.wish_id, []);
+                  reactionsByWishId.get(rr.wish_id).push(rr);
+                }
+              }
+            } catch (_) {}
+          }
+
+          const wishes = wishRows.map(r => {
             let cd = {};
             try { cd = typeof r.custom_data === 'string' ? JSON.parse(r.custom_data) : (r.custom_data || {}); } catch (e) {}
+            cd = stripSecretPinFromCustomData(cd);
             let pm = null;
             try { if (r.payment) pm = typeof r.payment === 'string' ? JSON.parse(r.payment) : r.payment; } catch (e) {}
             const tvId = r.template_version_id || cd.templateVersionId || cd.template_version_id || `tv_${r.template_id}_v1`;
             const tvNum = cd.template_version || (r.template_version_id ? parseInt(r.template_version_id.split('_v')[1] || '1', 10) : 1);
+            const reactionSummary = summarizeWishReactions(reactionsByWishId.get(r.id) || []);
             return {
               id: r.id,
               slug: r.slug,
@@ -8071,6 +8135,21 @@ export default {
               lifecycleStatus: computeLifecycle({ eventDate: r.event_date, customData: cd, status: r.status }),
               status: r.status || 'published',
               views: r.views || 0,
+              firstViewedAt: r.first_viewed_at || null,
+              lastViewedAt: r.last_viewed_at || null,
+              totalViewSeconds: Number(r.total_view_seconds || 0),
+              viewSessions: Number(r.view_sessions || 0),
+              avgViewSeconds: Number(r.view_sessions || 0) > 0
+                ? Math.round(Number(r.total_view_seconds || 0) / Number(r.view_sessions || 1))
+                : (Number(r.views || 0) > 0 && Number(r.total_view_seconds || 0) > 0
+                  ? Math.round(Number(r.total_view_seconds || 0) / Number(r.views || 1))
+                  : 0),
+              isPinLocked: Boolean(r.lock_pin_hash),
+              pinHint: r.lock_pin_hint || '',
+              unlockAt: r.unlock_at || '',
+              reactionCount: reactionSummary.totalReactions,
+              emojiCounts: reactionSummary.emojiCounts,
+              latestReactions: reactionSummary.latestReactions,
               customData: cd,
               payment: pm,
               createdAt: r.created_at,
@@ -8602,6 +8681,17 @@ export default {
             templateId: matchedEnt.templateId || newWish.templateId,
             verifiedAt: matchedEnt.startsAt || newWish.createdAt
           }) : null;
+          // Process Privacy Lock (Secret PIN + Scheduled Unlock Time)
+          const rawPrivacyLockInput = body.privacyLock || body.surpriseLock || customData.privacyLock || customData.surpriseLock || null;
+          const lockResult = await processWishPrivacyLock(rawPrivacyLockInput, null);
+          if (!lockResult.ok) {
+            return applySecurityHeaders(
+              jsonError(lockResult.code || 'INVALID_PRIVACY_LOCK', lockResult.message || 'Invalid privacy lock configuration.', 400, {}, null, requestId),
+              request, env
+            );
+          }
+          const sanitizedCustomDataForSave = stripSecretPinFromCustomData(customData, lockResult.publicLockMeta);
+
           const wishValues = {
             id: newWish.id,
             slug: newWish.slug,
@@ -8612,7 +8702,7 @@ export default {
             template_name: newWish.templateName,
             tier: newWish.tier,
             price: newWish.price,
-            is_private: newWish.isPrivate ? 1 : 0,
+            is_private: (newWish.isPrivate || lockResult.publicLockMeta.pinEnabled) ? 1 : 0,
             buyer_name: newWish.buyerName,
             buyer_contact: newWish.buyerContact,
             recipient_name: newWish.recipientName,
@@ -8620,7 +8710,11 @@ export default {
             expiry_date: newWish.expiryDate,
             lifecycle_status: 'active',
             views: 0,
-            custom_data: JSON.stringify(customData),
+            lock_pin_hash: lockResult.lockPinHash,
+            lock_pin_salt: lockResult.lockPinSalt,
+            lock_pin_hint: lockResult.lockPinHint,
+            unlock_at: lockResult.unlockAt,
+            custom_data: JSON.stringify(sanitizedCustomDataForSave),
             published_config_snapshot_json: JSON.stringify(publishedConfigSnapshot),
             payment: verifiedPaymentMeta,
             status: status,
@@ -8644,7 +8738,7 @@ export default {
               newWish.templateName,
               newWish.tier,
               newWish.price,
-              newWish.isPrivate ? 1 : 0,
+              wishValues.is_private,
               newWish.buyerName,
               newWish.buyerContact,
               newWish.recipientName,
@@ -8652,7 +8746,7 @@ export default {
               newWish.expiryDate,
               'active',
               0,
-              JSON.stringify(customData),
+              wishValues.custom_data,
               verifiedPaymentMeta,
               status,
               templateVersionId,
@@ -8661,13 +8755,26 @@ export default {
             ).run();
             inserted = true;
             try {
-              await env.DB.prepare('UPDATE wishes SET published_config_snapshot_json = ?, festival_campaign_id = ? WHERE id = ?')
-                .bind(JSON.stringify(publishedConfigSnapshot), (festivalEligibility && festivalEligibility.campaignId) ? festivalEligibility.campaignId : null, newWish.id).run();
+              await env.DB.prepare(
+                'UPDATE wishes SET published_config_snapshot_json = ?, festival_campaign_id = ?, lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?'
+              ).bind(
+                JSON.stringify(publishedConfigSnapshot),
+                (festivalEligibility && festivalEligibility.campaignId) ? festivalEligibility.campaignId : null,
+                lockResult.lockPinHash,
+                lockResult.lockPinSalt,
+                lockResult.lockPinHint,
+                lockResult.unlockAt,
+                newWish.id
+              ).run();
             } catch (_) {
               try {
                 await env.DB.prepare('UPDATE wishes SET published_config_snapshot_json = ? WHERE id = ?')
                   .bind(JSON.stringify(publishedConfigSnapshot), newWish.id).run();
               } catch (_2) {}
+              try {
+                await env.DB.prepare('UPDATE wishes SET lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?')
+                  .bind(lockResult.lockPinHash, lockResult.lockPinSalt, lockResult.lockPinHint, lockResult.unlockAt, newWish.id).run();
+              } catch (_3) {}
             }
           } catch (firstInsertErr) {
             console.warn('[Primary Wish Insert Notice, running adaptive recovery]', firstInsertErr);
@@ -9359,18 +9466,55 @@ export default {
           customData.template_version_id = nextTemplateVersionId;
         }
 
+        const rawPutPrivacyLock = body.privacyLock || body.surpriseLock || customData.privacyLock || customData.surpriseLock || null;
+        const putLockResult = rawPutPrivacyLock
+          ? await processWishPrivacyLock(rawPutPrivacyLock, existing)
+          : {
+              ok: true,
+              lockPinHash: existing.lock_pin_hash || '',
+              lockPinSalt: existing.lock_pin_salt || '',
+              lockPinHint: existing.lock_pin_hint || '',
+              unlockAt: existing.unlock_at || '',
+              publicLockMeta: {
+                pinEnabled: Boolean(existing.lock_pin_hash),
+                pinHint: existing.lock_pin_hint || '',
+                scheduleEnabled: Boolean(existing.unlock_at),
+                unlockAt: existing.unlock_at || ''
+              }
+            };
+        if (!putLockResult.ok) {
+          return applySecurityHeaders(
+            jsonError(putLockResult.code || 'INVALID_PRIVACY_LOCK', putLockResult.message || 'Invalid privacy lock configuration.', 400, {}, null, requestId),
+            request, env
+          );
+        }
+        const safePutCustomData = stripSecretPinFromCustomData(customData, putLockResult.publicLockMeta);
+
         try {
           await env.DB.prepare(
             'UPDATE wishes SET slug = ?, status = ?, template_version_id = COALESCE(?, template_version_id), recipient_name = ?, buyer_name = ?, event_date = ?, custom_data = ?, lock_version = ?, updated_at = ? WHERE id = ?'
-          ).bind(targetSlug, nextStatus, nextTemplateVersionId, recipientName, buyerName, eventDate, JSON.stringify(customData), nextLockVersion, nowIso, existing.id).run();
+          ).bind(targetSlug, nextStatus, nextTemplateVersionId, recipientName, buyerName, eventDate, JSON.stringify(safePutCustomData), nextLockVersion, nowIso, existing.id).run();
         } catch (_) {
           // Backward-compatible fallback if lock_version column not present
           await env.DB.prepare(
             'UPDATE wishes SET slug = ?, status = ?, recipient_name = ?, buyer_name = ?, event_date = ?, custom_data = ?, updated_at = ? WHERE id = ?'
-          ).bind(targetSlug, nextStatus, recipientName, buyerName, eventDate, JSON.stringify(customData), nowIso, existing.id).run();
+          ).bind(targetSlug, nextStatus, recipientName, buyerName, eventDate, JSON.stringify(safePutCustomData), nowIso, existing.id).run();
         }
+        try {
+          await env.DB.prepare(
+            'UPDATE wishes SET lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?'
+          ).bind(putLockResult.lockPinHash, putLockResult.lockPinSalt, putLockResult.lockPinHint, putLockResult.unlockAt, existing.id).run();
+        } catch (_) {}
 
-        response = jsonSuccess({ updated: true, wishId: existing.id, slug: targetSlug, status: nextStatus, lockVersion: nextLockVersion, updatedAt: nowIso }, 200, {}, requestId);
+        response = jsonSuccess({
+          updated: true,
+          wishId: existing.id,
+          slug: targetSlug,
+          status: nextStatus,
+          lockVersion: nextLockVersion,
+          privacyLock: putLockResult.publicLockMeta,
+          updatedAt: nowIso
+        }, 200, {}, requestId);
       }
 
       else if (pathname.startsWith('/api/wishes/') && method === 'DELETE') {
@@ -9400,6 +9544,305 @@ export default {
         await env.DB.prepare('DELETE FROM wishes WHERE id = ?').bind(existing.id).run();
         await env.DB.prepare('DELETE FROM favorites WHERE item_id = ?').bind(existing.id).run();
         response = jsonSuccess({ deleted: true, wishId: existing.id }, 200, {}, requestId);
+      }
+
+      // --- Authenticated Creator Reactions Endpoint ---
+      else if (pathname.match(/^\/api\/wishes\/([^\/]+)\/reactions$/) && method === 'GET') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return applySecurityHeaders(jsonError('AUTH_REQUIRED', 'Authentication required', 401), request, env);
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonError('DATABASE_UNAVAILABLE', 'Database service unavailable.', 503), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const targetId = decodeURIComponent(pathname.match(/^\/api\/wishes\/([^\/]+)\/reactions$/)[1]);
+        const wishRow = await env.DB.prepare('SELECT id, user_id, recipient_name, views, first_viewed_at, last_viewed_at, total_view_seconds, view_sessions FROM wishes WHERE id = ? OR slug = ? LIMIT 1').bind(targetId, targetId).first();
+        if (!wishRow) return applySecurityHeaders(jsonError('NOT_FOUND', 'Wish not found', 404), request, env);
+        const isAdmin = await verifyAdminRole(user, env);
+        if (wishRow.user_id !== user.id && !isAdmin) {
+          return applySecurityHeaders(jsonError('FORBIDDEN', 'Access denied', 403), request, env);
+        }
+        const rRows = await env.DB.prepare(
+          'SELECT id, wish_id, emoji, reply_name, reply_message, created_at FROM wish_reactions WHERE wish_id = ? ORDER BY created_at DESC LIMIT 100'
+        ).bind(wishRow.id).all().catch(() => ({ results: [] }));
+        const summary = summarizeWishReactions(rRows.results || []);
+        const totalSecs = Number(wishRow.total_view_seconds || 0);
+        const sessions = Number(wishRow.view_sessions || 0);
+        const viewsNum = Number(wishRow.views || 0);
+        const avgSecs = sessions > 0 ? Math.round(totalSecs / sessions) : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0);
+        response = jsonSuccess({
+          wishId: wishRow.id,
+          views: viewsNum,
+          firstViewedAt: wishRow.first_viewed_at || null,
+          lastViewedAt: wishRow.last_viewed_at || null,
+          totalViewSeconds: totalSecs,
+          viewSessions: sessions,
+          avgViewSeconds: avgSecs,
+          totalReactions: summary.totalReactions,
+          emojiCounts: summary.emojiCounts,
+          reactions: (rRows.results || []).map(r => ({
+            id: r.id,
+            emoji: r.emoji || '❤️',
+            replyName: r.reply_name || '',
+            replyMessage: r.reply_message || '',
+            createdAt: r.created_at
+          }))
+        }, 200, {}, requestId);
+      }
+
+      // --- Public Wish PIN Unlock Verification Endpoint ---
+      else if (pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/unlock$/) && method === 'POST') {
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonError('DATABASE_UNAVAILABLE', 'Database service unavailable.', 503), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const slug = sanitizeString(decodeURIComponent(pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/unlock$/)[1]).trim(), 120);
+        const wish = await env.DB.prepare('SELECT * FROM wishes WHERE slug = ? OR id = ? LIMIT 1').bind(slug, slug).first();
+        if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.is_draft)) {
+          return applySecurityHeaders(jsonError('NOT_FOUND', 'Celebration wish not found', 404), request, env);
+        }
+
+        const nowMs = resolveAuthoritativeServerNowMs(request, env);
+        let customData = {};
+        try { customData = typeof wish.custom_data === 'string' ? JSON.parse(wish.custom_data) : (wish.custom_data || {}); } catch (_) {}
+        const preCheck = evaluateWishAccessLock(wish, customData, { isOwner: false, hasValidUnlockToken: false, nowMs });
+        if (preCheck.lockType === 'countdown') {
+          return applySecurityHeaders(
+            jsonError('STILL_TIME_LOCKED', 'This surprise is scheduled to unlock later.', 403, { unlockAt: preCheck.unlockAt, serverNow: preCheck.serverNow }, null, requestId),
+            request, env
+          );
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const submittedPin = String(body.pin || body.passcode || '').trim();
+        if (wish.lock_pin_hash) {
+          const validPin = await verifyWishPasscode(submittedPin, wish.lock_pin_salt, wish.lock_pin_hash);
+          if (!validPin) {
+            return applySecurityHeaders(
+              jsonError('INVALID_PIN', 'Incorrect secret passcode. Please try again.', 401, { pinHint: wish.lock_pin_hint || '' }, null, requestId),
+              request, env
+            );
+          }
+        }
+
+        // Record genuine view on unlock
+        const nowIso = new Date(nowMs).toISOString();
+        const isFirstView = Number(wish.views || 0) === 0;
+        try {
+          await env.DB.prepare(
+            'UPDATE wishes SET views = COALESCE(views, 0) + 1, first_viewed_at = COALESCE(first_viewed_at, ?), last_viewed_at = ? WHERE id = ?'
+          ).bind(nowIso, nowIso, wish.id).run();
+        } catch (_) {
+          try { await env.DB.prepare('UPDATE wishes SET views = views + 1 WHERE id = ?').bind(wish.id).run(); } catch (_2) {}
+        }
+
+        const unlockSecret = env.SESSION_SECRET || env.ADMIN_SESSION_SECRET || env.TURNSTILE_SECRET_KEY || 'wishmagic-unlock-signing-key';
+        const unlockToken = await createWishUnlockToken(wish.id, unlockSecret);
+
+        const eventDate = wish.event_date || customData.event_date || customData.eventDate || new Date().toISOString().split('T')[0];
+        const recipientName = customData.recipient_name || customData.recipientName || wish.recipient_name || 'Someone Special';
+        const buyerName = customData.sender_name || customData.senderName || wish.buyer_name || 'A Loved One';
+        customData = stripSecretPinFromCustomData(customData);
+        customData.recipient_name = recipientName;
+        customData.recipientName = recipientName;
+        customData.sender_name = buyerName;
+        customData.senderName = buyerName;
+        customData.event_date = eventDate;
+
+        if (isFirstView && wish.user_id) {
+          try {
+            await env.DB.prepare(
+              'INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)'
+            ).bind(
+              `ntf_open_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+              wish.user_id,
+              'wish_opened',
+              `${recipientName} unlocked your wish!`,
+              `Your secret surprise for ${recipientName} was just unlocked and opened.`,
+              '/my-wishes',
+              'lock_open',
+              'success',
+              nowIso
+            ).run();
+          } catch (_) {}
+        }
+
+        const versionId = wish.template_version_id || customData.template_version_id || customData.templateVersionId;
+        const templateSnapshot = await getTemplateVersionById(env, versionId, wish.template_id);
+        let effectiveWishConfig = safeJsonParse(wish.published_config_snapshot_json, null) || customData._publishedConfigSnapshot || null;
+        if (effectiveWishConfig) {
+          customData = sanitizeCustomerWishDataAgainstConfig(customData, effectiveWishConfig);
+          delete customData._publishedConfigSnapshot;
+        }
+        const lifecycleStatus = computeLifecycle({ eventDate, customData, status: wish.status });
+        response = jsonSuccess({
+          unlocked: true,
+          unlockToken,
+          wish: {
+            id: wish.id,
+            slug: wish.slug,
+            recipientName,
+            buyerName,
+            eventDate,
+            templateId: wish.template_id,
+            templateVersionId: versionId || (templateSnapshot ? templateSnapshot.id : null),
+            templateName: wish.template_name,
+            tier: wish.tier,
+            lifecycleStatus,
+            isOwner: false,
+            locked: false,
+            customData,
+            effectiveConfig: effectiveWishConfig || undefined
+          },
+          template: templateSnapshot
+        }, 200, {}, requestId);
+      }
+
+      // --- Public Recipient Reaction & Thank-You Reply Endpoint ---
+      else if (pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/reactions$/) && method === 'POST') {
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonError('DATABASE_UNAVAILABLE', 'Database service unavailable.', 503), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const slug = sanitizeString(decodeURIComponent(pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/reactions$/)[1]).trim(), 120);
+        const wish = await env.DB.prepare('SELECT * FROM wishes WHERE slug = ? OR id = ? LIMIT 1').bind(slug, slug).first();
+        if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.is_draft)) {
+          return applySecurityHeaders(jsonError('NOT_FOUND', 'Celebration wish not found', 404), request, env);
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const nowMs = resolveAuthoritativeServerNowMs(request, env);
+        let customData = {};
+        try { customData = typeof wish.custom_data === 'string' ? JSON.parse(wish.custom_data) : (wish.custom_data || {}); } catch (_) {}
+
+        const unlockSecret = env.SESSION_SECRET || env.ADMIN_SESSION_SECRET || env.TURNSTILE_SECRET_KEY || 'wishmagic-unlock-signing-key';
+        const unlockToken = String(body.unlockToken || request.headers.get('x-wish-unlock-token') || '').trim();
+        const hasValidUnlockToken = unlockToken ? await verifyWishUnlockToken(unlockToken, wish.id, unlockSecret) : false;
+        const lockCheck = evaluateWishAccessLock(wish, customData, { isOwner: false, hasValidUnlockToken, nowMs });
+        if (lockCheck.locked) {
+          return applySecurityHeaders(
+            jsonError('WISH_LOCKED', 'Please unlock this surprise before sending a reaction.', 403, { lockType: lockCheck.lockType }, null, requestId),
+            request, env
+          );
+        }
+
+        const validation = validateReactionPayload(body);
+        if (!validation.ok) {
+          return applySecurityHeaders(jsonError(validation.code, validation.message, 400), request, env);
+        }
+
+        const clientIp = request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'anon';
+        const ipHashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${wish.id}:${clientIp}`));
+        const ipHash = Array.from(new Uint8Array(ipHashBuf)).slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+
+        // Basic anti-spam: max 5 reactions per IP per wish in last 1 hour
+        const oneHourAgo = new Date(nowMs - 3600 * 1000).toISOString();
+        const recentCountRow = await env.DB.prepare(
+          'SELECT COUNT(*) as c FROM wish_reactions WHERE wish_id = ? AND ip_hash = ? AND created_at > ?'
+        ).bind(wish.id, ipHash, oneHourAgo).first().catch(() => ({ c: 0 }));
+        if (Number(recentCountRow?.c || 0) >= 5) {
+          return applySecurityHeaders(
+            jsonError('RATE_LIMITED', 'You have already sent your thank-you reaction! Please try again later.', 429),
+            request, env
+          );
+        }
+
+        const reactionId = `rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        const nowIso = new Date(nowMs).toISOString();
+        const recipientLabel = validation.replyName || customData.recipient_name || wish.recipient_name || 'Your recipient';
+
+        await env.DB.prepare(
+          'INSERT INTO wish_reactions (id, wish_id, emoji, reply_name, reply_message, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).bind(reactionId, wish.id, validation.emoji, recipientLabel, validation.replyMessage, ipHash, nowIso).run();
+
+        // Notify the sender in-app
+        if (wish.user_id) {
+          try {
+            const notifMsg = validation.replyMessage
+              ? `${recipientLabel} reacted ${validation.emoji}: "${validation.replyMessage.slice(0, 140)}"`
+              : `${recipientLabel} loved your wish and reacted with ${validation.emoji}!`;
+            await env.DB.prepare(
+              'INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)'
+            ).bind(
+              `ntf_rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+              wish.user_id,
+              'wish_reaction',
+              `${recipientLabel} reacted ${validation.emoji} to your wish!`,
+              notifMsg,
+              '/my-wishes',
+              'favorite',
+              'success',
+              nowIso
+            ).run();
+          } catch (_) {}
+        }
+
+        const allR = await env.DB.prepare(
+          'SELECT id, emoji, reply_name, reply_message, created_at FROM wish_reactions WHERE wish_id = ? ORDER BY created_at DESC LIMIT 50'
+        ).bind(wish.id).all().catch(() => ({ results: [] }));
+        const summary = summarizeWishReactions(allR.results || []);
+
+        response = jsonSuccess({
+          reaction: {
+            id: reactionId,
+            emoji: validation.emoji,
+            replyName: recipientLabel,
+            replyMessage: validation.replyMessage,
+            createdAt: nowIso
+          },
+          summary
+        }, 201, {}, requestId);
+      }
+
+      // --- Public Recipient Reactions Count Summary (No Private Notes Exposed) ---
+      else if (pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/reactions$/) && method === 'GET') {
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonError('DATABASE_UNAVAILABLE', 'Database service unavailable.', 503), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const slug = sanitizeString(decodeURIComponent(pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/reactions$/)[1]).trim(), 120);
+        const wish = await env.DB.prepare('SELECT id, status, is_draft FROM wishes WHERE slug = ? OR id = ? LIMIT 1').bind(slug, slug).first();
+        if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.is_draft)) {
+          return applySecurityHeaders(jsonError('NOT_FOUND', 'Celebration wish not found', 404), request, env);
+        }
+        const allR = await env.DB.prepare(
+          'SELECT id, emoji, created_at FROM wish_reactions WHERE wish_id = ? ORDER BY created_at DESC LIMIT 200'
+        ).bind(wish.id).all().catch(() => ({ results: [] }));
+        const summary = summarizeWishReactions(allR.results || []);
+        response = jsonSuccess({
+          totalReactions: summary.totalReactions,
+          emojiCounts: summary.emojiCounts
+        }, 200, {}, requestId);
+      }
+
+      // --- Public Recipient View Duration Beacon (Creator View Analytics) ---
+      else if (pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/engagement$/) && method === 'POST') {
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonSuccess({ recorded: false }), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const slug = sanitizeString(decodeURIComponent(pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/engagement$/)[1]).trim(), 120);
+        const wish = await env.DB.prepare('SELECT id, user_id, status, is_draft FROM wishes WHERE slug = ? OR id = ? LIMIT 1').bind(slug, slug).first();
+        if (!wish || wish.status === 'draft' || wish.status === 'unpublished' || Boolean(wish.is_draft)) {
+          return applySecurityHeaders(jsonError('NOT_FOUND', 'Celebration wish not found', 404), request, env);
+        }
+        const ua = request.headers.get('user-agent') || '';
+        const authUser = await getAuthenticatedUser(request, env).catch(() => null);
+        const isOwner = Boolean(authUser && authUser.id === wish.user_id);
+        if (isSocialCrawlerUserAgent(ua) || isOwner) {
+          return applySecurityHeaders(jsonSuccess({ recorded: false }), request, env);
+        }
+        const body = await request.json().catch(() => ({}));
+        const deltaSec = Math.max(0, Math.min(1800, Math.round(Number(body.durationSeconds || body.deltaSeconds || 0))));
+        const isNewSession = Boolean(body.isNewSession);
+        if (deltaSec >= 1) {
+          const nowIso = new Date(resolveAuthoritativeServerNowMs(request, env)).toISOString();
+          try {
+            await env.DB.prepare(
+              'UPDATE wishes SET total_view_seconds = COALESCE(total_view_seconds, 0) + ?, view_sessions = COALESCE(view_sessions, 0) + ?, last_viewed_at = ? WHERE id = ?'
+            ).bind(deltaSec, isNewSession ? 1 : 0, nowIso, wish.id).run();
+          } catch (_) {}
+        }
+        response = jsonSuccess({ recorded: deltaSec >= 1, durationSeconds: deltaSec }, 200, {}, requestId);
       }
 
       // --- Public Wish API (Strict Lifecycle, Privacy & Zero Data Leakage) ---
@@ -9435,11 +9878,6 @@ export default {
           );
         }
 
-        // Increment view count asynchronously
-        try {
-          await env.DB.prepare('UPDATE wishes SET views = views + 1 WHERE id = ?').bind(wish.id).run();
-        } catch (e) {}
-
         let customData = {};
         try {
           const rawCd = wish.custom_data;
@@ -9450,100 +9888,175 @@ export default {
         const recipientName = customData.recipient_name || customData.recipientName || wish.recipient_name || 'Someone Special';
         const buyerName = customData.sender_name || customData.senderName || wish.buyer_name || 'A Loved One';
 
-        // Ensure canonical fields in customData are populated
-        customData.recipient_name = recipientName;
-        customData.recipientName = recipientName;
-        customData.sender_name = buyerName;
-        customData.senderName = buyerName;
-        customData.event_date = eventDate;
-
         const lifecycleStatus = computeLifecycle({ eventDate, customData, status: wish.status });
         const user = await getAuthenticatedUser(request, env);
         const isAdmin = await verifyAdminRole(user, env);
         const isOwner = Boolean(user && (user.id === wish.user_id || isAdmin));
+        const nowMs = resolveAuthoritativeServerNowMs(request, env);
+        const nowIso = new Date(nowMs).toISOString();
+        const isCreatorPreviewReq = url.searchParams.get('creatorPreview') === '1' || url.searchParams.get('preview') === 'true';
+        const ua = request.headers.get('user-agent') || '';
+        const isBot = isSocialCrawlerUserAgent(ua);
 
-        if (!isOwner) {
-          if (lifecycleStatus === 'upcoming') {
-            customData.is_locked = true;
-            customData.lock_message = 'This magical surprise will automatically unlock when the clock strikes midnight on the celebration day! ✨';
-          } else if (lifecycleStatus === 'expired') {
-            await releaseExpiredWishSlugInDb(env.DB, wish);
-            customData.is_expired = true;
-            customData.grace_period_ended = true;
-            customData.redirect_to_home = true;
-            customData.expired_message = 'This celebration keepsake has completed its active celebration cycle.';
+        const unlockSecret = env.SESSION_SECRET || env.ADMIN_SESSION_SECRET || env.TURNSTILE_SECRET_KEY || 'wishmagic-unlock-signing-key';
+        const unlockToken = String(request.headers.get('x-wish-unlock-token') || url.searchParams.get('unlockToken') || '').trim();
+        const hasValidUnlockToken = unlockToken ? await verifyWishUnlockToken(unlockToken, wish.id, unlockSecret) : false;
+
+        // Authoritative Countdown & Secret PIN lock enforcement (Zero secret data leakage!)
+        const lockState = evaluateWishAccessLock(wish, customData, {
+          isOwner: isOwner && isCreatorPreviewReq,
+          hasValidUnlockToken,
+          nowMs
+        });
+
+        if (lockState.locked) {
+          response = jsonSuccess({
+            wish: {
+              id: wish.id,
+              slug: wish.slug,
+              recipientName,
+              buyerName,
+              eventDate,
+              templateId: wish.template_id,
+              templateName: wish.template_name || 'Special Celebration',
+              tier: wish.tier || 'free',
+              lifecycleStatus,
+              isOwner,
+              locked: true,
+              lockType: lockState.lockType,
+              pinRequired: Boolean(lockState.pinRequired),
+              pinHint: lockState.pinHint || '',
+              unlockAt: lockState.unlockAt || '',
+              serverNow: lockState.serverNow,
+              customData: {
+                recipient_name: recipientName,
+                sender_name: buyerName,
+                event_date: eventDate,
+                theme: customData.theme || 'magical',
+                colors: customData.colors || undefined
+              }
+            },
+            template: null
+          }, 200, {}, requestId);
+        } else {
+          // Increment real non-owner, non-bot view count & first/last opened timestamps
+          if (!isOwner && !isCreatorPreviewReq && !isBot) {
+            const isFirstView = Number(wish.views || 0) === 0;
+            try {
+              await env.DB.prepare(
+                'UPDATE wishes SET views = COALESCE(views, 0) + 1, first_viewed_at = COALESCE(first_viewed_at, ?), last_viewed_at = ? WHERE id = ?'
+              ).bind(nowIso, nowIso, wish.id).run();
+            } catch (_) {
+              try { await env.DB.prepare('UPDATE wishes SET views = views + 1 WHERE id = ?').bind(wish.id).run(); } catch (_2) {}
+            }
+            if (isFirstView && wish.user_id) {
+              try {
+                await env.DB.prepare(
+                  'INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)'
+                ).bind(
+                  `ntf_open_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+                  wish.user_id,
+                  'wish_opened',
+                  `${recipientName} opened your wish!`,
+                  `Your celebration wish for ${recipientName} was just opened for the first time.`,
+                  '/my-wishes',
+                  'visibility',
+                  'success',
+                  nowIso
+                ).run();
+              } catch (_) {}
+            }
           }
-        }
 
-        // Strictly safe public payload (Omits sensitive internals: user_id, payment, order_id, buyer_contact, private keys)
-        const versionId = wish.template_version_id || (customData && (customData.template_version_id || customData.templateVersionId));
-        const templateSnapshot = await getTemplateVersionById(env, versionId, wish.template_id);
+          customData = stripSecretPinFromCustomData(customData);
+          customData.recipient_name = recipientName;
+          customData.recipientName = recipientName;
+          customData.sender_name = buyerName;
+          customData.senderName = buyerName;
+          customData.event_date = eventDate;
 
-        // Resolve UTP v1.2.0 pinned published configuration snapshot for this wish
-        let effectiveWishConfig = safeJsonParse(wish.published_config_snapshot_json, null) || customData._publishedConfigSnapshot || null;
-        if (!effectiveWishConfig) {
-          let tplRow = null;
-          if (env.DB) {
-            try { tplRow = await env.DB.prepare('SELECT * FROM templates WHERE id = ? LIMIT 1').bind(wish.template_id).first(); } catch (_) {}
+          if (!isOwner) {
+            if (lifecycleStatus === 'upcoming') {
+              customData.is_locked = true;
+              customData.lock_message = 'This magical surprise will automatically unlock when the clock strikes midnight on the celebration day! ✨';
+            } else if (lifecycleStatus === 'expired') {
+              await releaseExpiredWishSlugInDb(env.DB, wish);
+              customData.is_expired = true;
+              customData.grace_period_ended = true;
+              customData.redirect_to_home = true;
+              customData.expired_message = 'This celebration keepsake has completed its active celebration cycle.';
+            }
           }
-          effectiveWishConfig = resolveEffectiveTemplateConfiguration({
-            template: tplRow || { id: wish.template_id },
-            templateVersion: templateSnapshot || {},
-            variant: null,
-            relationshipSlug: customData.relationship || customData.rel || 'general',
-            useDraft: false,
-            isAdminView: false
-          });
+
+          const versionId = wish.template_version_id || (customData && (customData.template_version_id || customData.templateVersionId));
+          const templateSnapshot = await getTemplateVersionById(env, versionId, wish.template_id);
+
+          let effectiveWishConfig = safeJsonParse(wish.published_config_snapshot_json, null) || customData._publishedConfigSnapshot || null;
+          if (!effectiveWishConfig) {
+            let tplRow = null;
+            if (env.DB) {
+              try { tplRow = await env.DB.prepare('SELECT * FROM templates WHERE id = ? LIMIT 1').bind(wish.template_id).first(); } catch (_) {}
+            }
+            effectiveWishConfig = resolveEffectiveTemplateConfiguration({
+              template: tplRow || { id: wish.template_id },
+              templateVersion: templateSnapshot || {},
+              variant: null,
+              relationshipSlug: customData.relationship || customData.rel || 'general',
+              useDraft: false,
+              isAdminView: false
+            });
+          }
+          customData = sanitizeCustomerWishDataAgainstConfig(customData, effectiveWishConfig);
+          delete customData._publishedConfigSnapshot;
+
+          if (templateSnapshot && effectiveWishConfig) {
+            templateSnapshot.sections = effectiveWishConfig.sections || templateSnapshot.sections || [];
+            templateSnapshot.visibilityMap = effectiveWishConfig.visibilityMap || {};
+            templateSnapshot.disabledIds = effectiveWishConfig.disabledIds || [];
+            templateSnapshot.enabledIds = effectiveWishConfig.enabledIds || [];
+            templateSnapshot.actions = effectiveWishConfig.actions || [];
+            templateSnapshot.actionsMap = effectiveWishConfig.actionsMap || {};
+          }
+
+          const safePublicWish = {
+            effectiveConfig: {
+              visibilityMap: effectiveWishConfig?.visibilityMap || {},
+              disabledIds: Array.from(new Set([
+                ...(effectiveWishConfig?.disabledIds || []),
+                ...(Array.isArray(customData?._hiddenSections) ? customData._hiddenSections : []),
+                ...(Array.isArray(effectiveWishConfig?._hiddenSections) ? effectiveWishConfig._hiddenSections : [])
+              ])),
+              enabledIds: effectiveWishConfig?.enabledIds || [],
+              _hiddenSections: Array.from(new Set([
+                ...(Array.isArray(customData?._hiddenSections) ? customData._hiddenSections : []),
+                ...(Array.isArray(effectiveWishConfig?._hiddenSections) ? effectiveWishConfig._hiddenSections : [])
+              ])),
+              _hiddenFields: Array.from(new Set([
+                ...(Array.isArray(customData?._hiddenFields) ? customData._hiddenFields : []),
+                ...(Array.isArray(effectiveWishConfig?._hiddenFields) ? effectiveWishConfig._hiddenFields : [])
+              ])),
+              sections: effectiveWishConfig?.sections || [],
+              actions: effectiveWishConfig?.actions || [],
+              actionsMap: effectiveWishConfig?.actionsMap || {}
+            },
+            id: wish.id,
+            slug: wish.slug,
+            recipientName,
+            buyerName,
+            eventDate,
+            templateId: wish.template_id,
+            templateVersionId: versionId || (templateSnapshot ? templateSnapshot.id : null),
+            templateName: wish.template_name,
+            tier: wish.tier,
+            lifecycleStatus,
+            isOwner,
+            locked: false,
+            ownerBypassAvailable: Boolean(lockState.ownerBypassAvailable),
+            customData
+          };
+
+          response = jsonSuccess({ wish: safePublicWish, template: templateSnapshot }, 200, {}, requestId);
         }
-        // Strip any disabled section fields or internal snapshot keys from customer-facing customData
-        customData = sanitizeCustomerWishDataAgainstConfig(customData, effectiveWishConfig);
-        delete customData._publishedConfigSnapshot;
-
-        if (templateSnapshot && effectiveWishConfig) {
-          templateSnapshot.sections = effectiveWishConfig.sections || templateSnapshot.sections || [];
-          templateSnapshot.visibilityMap = effectiveWishConfig.visibilityMap || {};
-          templateSnapshot.disabledIds = effectiveWishConfig.disabledIds || [];
-          templateSnapshot.enabledIds = effectiveWishConfig.enabledIds || [];
-          templateSnapshot.actions = effectiveWishConfig.actions || [];
-          templateSnapshot.actionsMap = effectiveWishConfig.actionsMap || {};
-        }
-
-        const safePublicWish = {
-          effectiveConfig: {
-            visibilityMap: effectiveWishConfig?.visibilityMap || {},
-            disabledIds: Array.from(new Set([
-              ...(effectiveWishConfig?.disabledIds || []),
-              ...(Array.isArray(customData?._hiddenSections) ? customData._hiddenSections : []),
-              ...(Array.isArray(effectiveWishConfig?._hiddenSections) ? effectiveWishConfig._hiddenSections : [])
-            ])),
-            enabledIds: effectiveWishConfig?.enabledIds || [],
-            _hiddenSections: Array.from(new Set([
-              ...(Array.isArray(customData?._hiddenSections) ? customData._hiddenSections : []),
-              ...(Array.isArray(effectiveWishConfig?._hiddenSections) ? effectiveWishConfig._hiddenSections : [])
-            ])),
-            _hiddenFields: Array.from(new Set([
-              ...(Array.isArray(customData?._hiddenFields) ? customData._hiddenFields : []),
-              ...(Array.isArray(effectiveWishConfig?._hiddenFields) ? effectiveWishConfig._hiddenFields : [])
-            ])),
-            sections: effectiveWishConfig?.sections || [],
-            actions: effectiveWishConfig?.actions || [],
-            actionsMap: effectiveWishConfig?.actionsMap || {}
-          },
-          id: wish.id,
-          slug: wish.slug,
-          recipientName,
-          buyerName,
-          eventDate,
-          templateId: wish.template_id,
-          templateVersionId: versionId || (templateSnapshot ? templateSnapshot.id : null),
-          templateName: wish.template_name,
-          tier: wish.tier,
-          lifecycleStatus,
-          isOwner,
-          customData
-        };
-
-        response = jsonSuccess({ wish: safePublicWish, template: templateSnapshot }, 200, {}, requestId);
       }
 
       // --- Combined Storefront Bootstrap API (1 edge-cached request instead of 3) ---
@@ -23597,44 +24110,68 @@ export default {
         if (env.DB && typeof env.DB.prepare === 'function') {
           try {
             const wRows = await env.DB.prepare('SELECT * FROM wishes ORDER BY created_at DESC LIMIT 500').all().catch(() => ({ results: [] }));
-            wishes = (wRows.results || []).map(w => ({
-              id: w.id,
-              slug: w.slug,
-              userId: w.user_id,
-              user_id: w.user_id,
-              orderId: w.order_id,
-              templateId: w.template_id,
-              template_id: w.template_id,
-              templateName: w.template_name,
-              template_name: w.template_name,
-              tier: w.tier,
-              price: w.price,
-              buyerName: w.buyer_name,
-              buyer_name: w.buyer_name,
-              buyerContact: w.buyer_contact,
-              buyer_contact: w.buyer_contact,
-              recipientName: w.recipient_name,
-              recipient_name: w.recipient_name,
-              eventDate: w.event_date,
-              event_date: w.event_date,
-              expiryDate: w.expiry_date,
-              expiry_date: w.expiry_date,
-              extendedExpiryAt: w.extended_expiry_at,
-              lifecycleStatus: w.lifecycle_status,
-              lifecycle_status: w.lifecycle_status,
-              views: w.views,
-              customData: w.custom_data,
-              custom_data: w.custom_data,
-              status: w.status,
-              moderationStatus: w.moderation_status || 'approved',
-              moderation_status: w.moderation_status || 'approved',
-              isFlagged: Boolean(w.is_flagged),
-              is_flagged: w.is_flagged,
-              moderationReason: w.moderation_reason,
-              adminNotes: w.admin_notes,
-              createdAt: w.created_at,
-              updatedAt: w.updated_at
-            }));
+            const rxRows = await env.DB.prepare('SELECT * FROM wish_reactions ORDER BY created_at DESC LIMIT 2000').all().catch(() => ({ results: [] }));
+            const rxByWish = {};
+            for (const r of (rxRows.results || [])) {
+              if (!rxByWish[r.wish_id]) rxByWish[r.wish_id] = [];
+              rxByWish[r.wish_id].push(r);
+            }
+            wishes = (wRows.results || []).map(w => {
+              const rxSummary = summarizeWishReactions(rxByWish[w.id] || []);
+              const totalSecs = Number(w.total_view_seconds || 0);
+              const sessions = Number(w.view_sessions || 0);
+              const viewsNum = Number(w.views || 0);
+              const avgSecs = sessions > 0 ? Math.round(totalSecs / sessions) : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0);
+              return {
+                id: w.id,
+                slug: w.slug,
+                userId: w.user_id,
+                user_id: w.user_id,
+                orderId: w.order_id,
+                templateId: w.template_id,
+                template_id: w.template_id,
+                templateName: w.template_name,
+                template_name: w.template_name,
+                tier: w.tier,
+                price: w.price,
+                buyerName: w.buyer_name,
+                buyer_name: w.buyer_name,
+                buyerContact: w.buyer_contact,
+                buyer_contact: w.buyer_contact,
+                recipientName: w.recipient_name,
+                recipient_name: w.recipient_name,
+                eventDate: w.event_date,
+                event_date: w.event_date,
+                expiryDate: w.expiry_date,
+                expiry_date: w.expiry_date,
+                extendedExpiryAt: w.extended_expiry_at,
+                lifecycleStatus: w.lifecycle_status,
+                lifecycle_status: w.lifecycle_status,
+                views: viewsNum,
+                firstViewedAt: w.first_viewed_at || null,
+                lastViewedAt: w.last_viewed_at || null,
+                totalViewSeconds: totalSecs,
+                viewSessions: sessions,
+                avgViewSeconds: avgSecs,
+                isPinLocked: Boolean(w.lock_pin_hash),
+                pinHint: w.lock_pin_hint || '',
+                unlockAt: w.unlock_at || null,
+                reactionCount: rxSummary.totalReactions,
+                emojiCounts: rxSummary.emojiCounts,
+                latestReactions: rxSummary.latestReactions,
+                customData: w.custom_data,
+                custom_data: w.custom_data,
+                status: w.status,
+                moderationStatus: w.moderation_status || 'approved',
+                moderation_status: w.moderation_status || 'approved',
+                isFlagged: Boolean(w.is_flagged),
+                is_flagged: w.is_flagged,
+                moderationReason: w.moderation_reason,
+                adminNotes: w.admin_notes,
+                createdAt: w.created_at,
+                updatedAt: w.updated_at
+              };
+            });
 
             const uRows = await env.DB.prepare('SELECT id, email, display_name FROM users').all().catch(() => ({ results: [] }));
             users = [...users, ...(uRows.results || [])];
@@ -23655,14 +24192,25 @@ export default {
         const wishId = decodeURIComponent(pathname.replace('/api/admin/wishes/', '').trim());
         let wRow = null;
         let creator = null;
+        let rxRows = [];
         if (env.DB && typeof env.DB.prepare === 'function') {
           wRow = await env.DB.prepare('SELECT * FROM wishes WHERE id = ? OR slug = ? LIMIT 1').bind(wishId, wishId).first().catch(() => null);
-          if (wRow && wRow.user_id) {
-            const uRow = await env.DB.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').bind(wRow.user_id).first().catch(() => null);
-            if (uRow) creator = { id: uRow.id, email: uRow.email, displayName: uRow.display_name };
+          if (wRow) {
+            if (wRow.user_id) {
+              const uRow = await env.DB.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').bind(wRow.user_id).first().catch(() => null);
+              if (uRow) creator = { id: uRow.id, email: uRow.email, displayName: uRow.display_name };
+            }
+            const rRes = await env.DB.prepare('SELECT * FROM wish_reactions WHERE wish_id = ? ORDER BY created_at DESC LIMIT 100').bind(wRow.id).all().catch(() => ({ results: [] }));
+            rxRows = rRes.results || [];
           }
         }
         if (!wRow) return applySecurityHeaders(jsonError('NOT_FOUND', 'Wish not found', 404), request, env);
+
+        const rxSummary = summarizeWishReactions(rxRows);
+        const totalSecs = Number(wRow.total_view_seconds || 0);
+        const sessions = Number(wRow.view_sessions || 0);
+        const viewsNum = Number(wRow.views || 0);
+        const avgSecs = sessions > 0 ? Math.round(totalSecs / sessions) : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0);
 
         const wish = {
           ...wRow,
@@ -23672,10 +24220,29 @@ export default {
           eventDate: wRow.event_date,
           expiryDate: wRow.expiry_date,
           lifecycleStatus: wRow.lifecycle_status || 'active',
-          moderationStatus: wRow.moderation_status || 'approved'
+          moderationStatus: wRow.moderation_status || 'approved',
+          views: viewsNum,
+          firstViewedAt: wRow.first_viewed_at || null,
+          lastViewedAt: wRow.last_viewed_at || null,
+          totalViewSeconds: totalSecs,
+          viewSessions: sessions,
+          avgViewSeconds: avgSecs,
+          isPinLocked: Boolean(wRow.lock_pin_hash),
+          pinHint: wRow.lock_pin_hint || '',
+          unlockAt: wRow.unlock_at || null,
+          reactionCount: rxSummary.totalReactions,
+          emojiCounts: rxSummary.emojiCounts,
+          latestReactions: rxSummary.latestReactions
         };
+        const reactions = rxRows.map(r => ({
+          id: r.id,
+          emoji: r.emoji || '❤️',
+          replyName: r.reply_name || '',
+          replyMessage: r.reply_message || '',
+          createdAt: r.created_at || ''
+        }));
         const healthReport = await diagnoseWishDeepHealth(wish, {});
-        response = jsonSuccess({ wish, creator, healthReport }, 200, {}, requestId);
+        response = jsonSuccess({ wish, reactions, creator, healthReport }, 200, {}, requestId);
       }
 
       else if (pathname.startsWith('/api/admin/wishes/') && pathname.endsWith('/moderate') && method === 'POST') {
@@ -28277,12 +28844,14 @@ export default {
       }
 
       const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+      const isWishQuerySsr = (pathname === '/wish.html' || pathname === '/wish') && Boolean(url.searchParams.get('id') || url.searchParams.get('slug'));
       const isTemplateOrApiPath =
         pathname.startsWith('/templates-store/') ||
         pathname.startsWith('/api/') ||
         pathname.startsWith('/template/') ||
         pathname.startsWith('/w/') ||
-        pathname.startsWith('/wish/');
+        pathname.startsWith('/wish/') ||
+        isWishQuerySsr;
       const targetHtml = !isTemplateOrApiPath
         ? (PRETTY_ROUTES[pathname] || PRETTY_ROUTES[normalizedPath] || (pathname.endsWith('.html') ? pathname : null))
         : null;
@@ -28342,9 +28911,11 @@ export default {
         }
       }
 
-      // --- Stage 4: Dynamic Public Wish Route with Server-Side Social SEO & Exact Status Codes ---
-      if (pathname.startsWith('/w/') || pathname.startsWith('/wish/')) {
-        const rawParam = pathname.replace(/^\/(?:w|wish)\//, '').split('?')[0].split('#')[0].trim();
+      // --- Stage 4: Dynamic Public Wish Route with Server-Side Social SEO, Lock Privacy & Bot-Filtered Analytics ---
+      if (pathname.startsWith('/w/') || pathname.startsWith('/wish/') || isWishQuerySsr) {
+        const rawParam = isWishQuerySsr
+          ? String(url.searchParams.get('slug') || url.searchParams.get('id') || '').trim()
+          : pathname.replace(/^\/(?:w|wish)\//, '').split('?')[0].split('#')[0].trim();
 
         if (!rawParam) {
           return applySecurityHeaders(new Response(renderWishErrorHtml({
@@ -28399,7 +28970,6 @@ export default {
         }
 
         if (!wish) {
-          // Check if this link belonged to an expired wish whose slug was already released
           try {
             const expiredMatch = await env.DB.prepare('SELECT id FROM wishes WHERE slug LIKE ? LIMIT 1').bind(`${rawParam}__expired__%`).first();
             if (expiredMatch) {
@@ -28453,7 +29023,6 @@ export default {
           return Response.redirect(new URL('/', request.url).toString(), 302);
         }
 
-        // Fetch wish.html template
         let htmlTemplate = '';
         if (env.ASSETS && typeof env.ASSETS.fetch === 'function') {
           const wishReq = new Request(new URL('/wish.html', request.url), request);
@@ -28470,113 +29039,117 @@ export default {
           }), request, env);
         }
 
-        // Increment view count asynchronously
-        try {
-          await env.DB.prepare('UPDATE wishes SET views = views + 1 WHERE id = ?').bind(wish.id).run();
-        } catch (_) {}
+        const nowMs = resolveAuthoritativeServerNowMs(request, env);
+        const nowIso = new Date(nowMs).toISOString();
+        const ua = request.headers.get('user-agent') || '';
+        const isBot = isSocialCrawlerUserAgent(ua);
+        const isCreatorPreviewReq = url.searchParams.get('creatorPreview') === '1' || url.searchParams.get('preview') === 'true';
+        const authUser = await getAuthenticatedUser(request, env).catch(() => null);
+        const isAdminSsr = authUser ? await verifyAdminRole(authUser, env).catch(() => false) : false;
+        const isOwnerSsr = Boolean(authUser && (authUser.id === wish.user_id || isAdminSsr));
 
-        const recipientName = customData.recipient_name || customData.recipientName || wish.recipient_name || 'Someone Special';
-        const senderName = customData.sender_name || customData.senderName || wish.buyer_name || 'Someone Who Loves You';
+        const lockState = evaluateWishAccessLock(wish, customData, {
+          isOwner: isOwnerSsr && isCreatorPreviewReq,
+          hasValidUnlockToken: false,
+          nowMs
+        });
+
         const templateId = wish.template_id || customData.templateId || 'tpl_glitter_birthday';
         const versionId = wish.template_version_id || customData.template_version_id || customData.templateVersionId;
-
-        let templateSnapshot = await getTemplateVersionById(env, versionId, templateId);
-        const occasion = (templateSnapshot && templateSnapshot.category) || customData.occasion || 'Celebration';
-
-        const pageTitle = `${recipientName}'s Special ${occasion} Surprise ✨ | WishMagic`;
-        const metaDesc = `A personalized celebration website created with love by ${senderName} for ${recipientName}. Open this link to unwrap music, photographs, and cherished memories! 💖`;
-
+        const templateSnapshot = await getTemplateVersionById(env, versionId, templateId);
         const origin = new URL(request.url).origin;
-        const canonicalUrl = `${origin}/w/${wish.slug || wish.id}`;
 
-        let coverPhoto = customData.cover_photo || customData.photo_1 || (customData.photos && customData.photos[0] && customData.photos[0].url);
-        if (!coverPhoto && templateSnapshot) {
-          coverPhoto = templateSnapshot.thumbnail || (templateSnapshot.previewImages && templateSnapshot.previewImages[0]);
+        // Injects dynamic OpenGraph & Twitter preview cards: property="og:title" property="og:description" property="og:image" property="og:url" name="twitter:card" application/ld+json
+        const socialMeta = buildWishSocialPreviewMeta({
+          wish,
+          customData,
+          template: templateSnapshot,
+          origin,
+          lockState
+        });
+
+        // Only increment views for real human non-owner opens on unlocked wishes (social preview crawlers excluded!)
+        if (!isBot && !isOwnerSsr && !isCreatorPreviewReq && !lockState.locked) {
+          const isFirstView = Number(wish.views || 0) === 0;
+          try {
+            await env.DB.prepare(
+              'UPDATE wishes SET views = COALESCE(views, 0) + 1, first_viewed_at = COALESCE(first_viewed_at, ?), last_viewed_at = ? WHERE id = ?'
+            ).bind(nowIso, nowIso, wish.id).run();
+          } catch (_) {
+            try { await env.DB.prepare('UPDATE wishes SET views = views + 1 WHERE id = ?').bind(wish.id).run(); } catch (_2) {}
+          }
+          if (isFirstView && wish.user_id) {
+            try {
+              await env.DB.prepare(
+                'INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)'
+              ).bind(
+                `ntf_open_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+                wish.user_id,
+                'wish_opened',
+                `${socialMeta.recipientName} opened your wish!`,
+                `Your celebration wish for ${socialMeta.recipientName} was just opened for the first time.`,
+                '/my-wishes',
+                'visibility',
+                'success',
+                nowIso
+              ).run();
+            } catch (_) {}
+          }
         }
-        if (!coverPhoto) coverPhoto = '/assets/file_ab2082.webp';
-        if (!coverPhoto.startsWith('http')) {
-          coverPhoto = `${origin}${coverPhoto.startsWith('/') ? '' : '/'}${coverPhoto}`;
-        }
-
-        const isPrivate = Boolean(wish.is_private || customData.isPrivate || customData.unlisted);
-        const robotsContent = isPrivate ? 'noindex, nofollow' : 'index, follow';
-
-        const safeRecipient = escapeHtml(recipientName);
-        const safeTitle = escapeHtml(pageTitle);
-        const safeDesc = escapeHtml(metaDesc);
-        const safeUrl = escapeHtml(canonicalUrl);
-        const safeImage = escapeHtml(coverPhoto);
 
         const pinnedSnapSsr = safeJsonParse(wish.published_config_snapshot_json, null) || customData._publishedConfigSnapshot || null;
+        const safeCustomDataSsr = lockState.locked
+          ? {
+              recipient_name: socialMeta.recipientName,
+              sender_name: socialMeta.senderName,
+              event_date: wish.event_date || customData.event_date || '',
+              theme: customData.theme || 'magical',
+              colors: customData.colors || undefined
+            }
+          : stripSecretPinFromCustomData(customData);
+
         const safePublicWish = {
           id: wish.id,
           slug: wish.slug,
-          recipientName,
-          buyerName: senderName,
+          recipientName: socialMeta.recipientName,
+          buyerName: socialMeta.senderName,
           eventDate: wish.event_date || customData.event_date || '',
           templateId,
           templateVersionId: versionId || (templateSnapshot ? (templateSnapshot.currentVersionId || templateSnapshot.id) : null),
           templateName: wish.template_name || (templateSnapshot ? templateSnapshot.name : 'Celebration Experience'),
           tier: wish.tier || 'free',
-          lifecycleStatus: computeLifecycle({ eventDate: wish.event_date, customData, status: wish.status }),
-          isOwner: false,
-          effectiveConfig: pinnedSnapSsr,
-          customData
+          lifecycleStatus: evaluatedLifecycle,
+          isOwner: isOwnerSsr,
+          locked: Boolean(lockState.locked),
+          lockType: lockState.lockType || null,
+          pinRequired: Boolean(lockState.pinRequired),
+          pinHint: lockState.pinHint || '',
+          unlockAt: lockState.unlockAt || '',
+          serverNow: lockState.serverNow,
+          effectiveConfig: lockState.locked ? undefined : pinnedSnapSsr,
+          customData: safeCustomDataSsr
         };
 
-        const seoMetas = `
-  <!-- Server-Side Generated SEO & Social Preview Tags (Stage 4) -->
-  <meta name="description" content="${safeDesc}"/>
-  <meta name="robots" content="${robotsContent}"/>
-  <link rel="canonical" href="${safeUrl}"/>
+        const ssrHydrationJson = JSON.stringify({
+          wish: safePublicWish,
+          template: lockState.locked ? null : (templateSnapshot || null)
+        }).replace(/</g, '\\u003c');
 
-  <!-- OpenGraph Metadata -->
-  <meta property="og:site_name" content="WishMagic"/>
-  <meta property="og:type" content="website"/>
-  <meta property="og:url" content="${safeUrl}"/>
-  <meta property="og:title" content="${safeTitle}"/>
-  <meta property="og:description" content="${safeDesc}"/>
-  <meta property="og:image" content="${safeImage}"/>
-  <meta property="og:image:alt" content="Celebration for ${safeRecipient}"/>
-
-  <!-- Twitter Card Metadata -->
-  <meta name="twitter:card" content="summary_large_image"/>
-  <meta name="twitter:url" content="${safeUrl}"/>
-  <meta name="twitter:title" content="${safeTitle}"/>
-  <meta name="twitter:description" content="${safeDesc}"/>
-  <meta name="twitter:image" content="${safeImage}"/>
-
-  <!-- Schema.org JSON-LD Structured Data -->
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "WebApplication",
-    "name": ${JSON.stringify(pageTitle)},
-    "description": ${JSON.stringify(metaDesc)},
-    "url": ${JSON.stringify(canonicalUrl)},
-    "applicationCategory": "LifestyleApplication",
-    "operatingSystem": "All",
-    "author": {
-      "@type": "Person",
-      "name": ${JSON.stringify(senderName)}
-    }
-  }
-  </script>
-
+        const seoMetas = `${socialMeta.metaHtml}
   <!-- Instant SSR Hydration Data -->
   <script>
-    window.__SSR_WISH_DATA__ = ${JSON.stringify({ wish: safePublicWish, template: templateSnapshot || null })};
+    window.__SSR_WISH_DATA__ = ${ssrHydrationJson};
   </script>
 `;
 
-        htmlTemplate = htmlTemplate.replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`);
+        htmlTemplate = htmlTemplate.replace(/<title>.*?<\/title>/i, `<title>${socialMeta.safeTitle}</title>`);
         htmlTemplate = htmlTemplate.replace('</head>', `${seoMetas}\n</head>`);
 
         return applySecurityHeaders(new Response(htmlTemplate, {
           status: 200,
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'public, max-age=60, s-maxage=300'
+            'Cache-Control': lockState.locked ? 'no-store' : 'public, max-age=60, s-maxage=300'
           }
         }), request, env);
       }

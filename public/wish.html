@@ -107,6 +107,54 @@
   </div>
 
   <!-- ========================================================================= -->
+  <!-- 2B. PRIVACY LOCK / SCHEDULED MIDNIGHT COUNTDOWN SCREEN                    -->
+  <!-- ========================================================================= -->
+  <div id="wish-lock-screen" style="z-index: 9999;" class="hidden fixed inset-0 flex flex-col items-center justify-center p-4 sm:p-6 bg-gradient-to-b from-[#16052c] via-[#0b0219] to-[#05000c] text-white overflow-y-auto">
+    <!-- Rendered dynamically for Countdown Lock or Secret PIN Lock -->
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- 2C. RECIPIENT REACTION & THANK-YOU FLOATING PILL + MODAL                  -->
+  <!-- ========================================================================= -->
+  <div id="wm-reaction-fab-wrap" style="z-index: 9000;" class="hidden fixed bottom-4 left-4 sm:bottom-6 sm:left-6">
+    <button type="button" id="wm-reaction-fab" onclick="window.WishEngagementUI && window.WishEngagementUI.openModal()" class="flex items-center gap-2 px-4 py-2.5 rounded-full bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-extrabold text-xs sm:text-sm shadow-2xl shadow-pink-500/35 border border-white/25 transition-all cursor-pointer">
+      <span class="text-base">❤️</span>
+      <span>React &amp; Say Thanks</span>
+      <span id="wm-reaction-fab-count" class="hidden px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-black">0</span>
+    </button>
+  </div>
+
+  <div id="wm-reaction-modal" style="z-index: 9999;" class="hidden fixed inset-0 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl" role="dialog" aria-modal="true" aria-label="Send reaction and thank-you message">
+    <div class="relative w-full max-w-md rounded-3xl bg-[#16072b] border border-white/20 p-5 sm:p-6 text-white shadow-2xl space-y-4">
+      <button type="button" onclick="window.WishEngagementUI && window.WishEngagementUI.closeModal()" class="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white flex items-center justify-center font-bold cursor-pointer" aria-label="Close">✕</button>
+      <div class="pr-8">
+        <span class="text-[10px] font-black uppercase tracking-widest text-pink-300">Two-Way Surprise</span>
+        <h3 class="text-lg font-display font-extrabold text-white mt-0.5" id="wm-reaction-modal-title">Send a Thank-You Reaction 💖</h3>
+        <p class="text-xs text-purple-200/80 mt-0.5" id="wm-reaction-modal-subtitle">Your sender will get notified instantly!</p>
+      </div>
+
+      <div id="wm-reaction-emoji-picker" class="grid grid-cols-7 gap-1.5"></div>
+
+      <div class="space-y-2.5">
+        <div>
+          <label for="wm-reaction-name-input" class="text-[11px] font-bold text-purple-200 block mb-1">Your Name</label>
+          <input type="text" id="wm-reaction-name-input" maxlength="60" placeholder="Your name" class="w-full px-3.5 py-2 rounded-xl bg-white/10 border border-white/20 text-white placeholder-purple-300/60 text-xs sm:text-sm font-semibold focus:outline-none focus:border-pink-400"/>
+        </div>
+        <div>
+          <label for="wm-reaction-msg-input" class="text-[11px] font-bold text-purple-200 block mb-1">Thank-You Note (Optional)</label>
+          <textarea id="wm-reaction-msg-input" rows="3" maxlength="400" placeholder="Write a sweet reply back..." class="w-full px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/20 text-white placeholder-purple-300/60 text-xs sm:text-sm focus:outline-none focus:border-pink-400 resize-none"></textarea>
+        </div>
+      </div>
+
+      <div id="wm-reaction-feedback" class="hidden p-2.5 rounded-xl text-xs font-semibold text-center"></div>
+
+      <button type="button" id="wm-reaction-submit-btn" onclick="window.WishEngagementUI && window.WishEngagementUI.submitReaction()" class="w-full py-3 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-extrabold text-xs sm:text-sm shadow-xl transition cursor-pointer">
+        Send Reaction &amp; Thank You 💌
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================================================= -->
   <!-- 3. IMMERSIVE RECIPIENT EXPERIENCE CONTAINER                               -->
   <!-- ========================================================================= -->
   <div id="wish-experience-container" class="opacity-0 transition-opacity duration-700 min-h-screen min-h-[100dvh] flex flex-col justify-between relative">
@@ -141,6 +189,20 @@
     <main id="wish-story-flow" class="relative z-10 w-full flex-1 flex flex-col items-center">
       <!-- Dynamic Sections (Hero, Message, Gallery, Memories, Voice, Countdown, Finale) will be injected here in EXACT order -->
     </main>
+
+    <!-- Inline Recipient Reaction & Thank-You Bar -->
+    <section id="wm-inline-reaction-bar" class="hidden relative z-20 w-full max-w-xl mx-auto px-4 pt-4 pb-2">
+      <div class="rounded-3xl bg-white/10 backdrop-blur-xl border border-white/20 p-4 sm:p-5 text-center shadow-2xl space-y-3">
+        <div>
+          <p class="text-xs font-extrabold uppercase tracking-widest text-pink-300">Loved this surprise?</p>
+          <p class="text-xs text-purple-100/80 mt-0.5" id="wm-inline-reaction-caption">Tap an emoji or send a Thank-You note back!</p>
+        </div>
+        <div id="wm-inline-emoji-row" class="flex items-center justify-center flex-wrap gap-2"></div>
+        <button type="button" onclick="window.WishEngagementUI && window.WishEngagementUI.openModal()" class="px-5 py-2 rounded-full bg-gradient-to-r from-pink-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-extrabold text-xs shadow-lg transition cursor-pointer">
+          💌 Write a Thank-You Reply
+        </button>
+      </div>
+    </section>
 
     <!-- Discreet Tasteful Recipient Footer (Zero Platform Clutter) -->
     <footer id="wish-recipient-footer" class="relative z-10 py-6 px-4 text-center">

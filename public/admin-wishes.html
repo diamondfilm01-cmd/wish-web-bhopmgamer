@@ -265,6 +265,7 @@
           <select id="wish-sort-select" onchange="sortWishes(this.value)" class="wm-card bg-surface-container-low text-on-surface text-xs font-semibold rounded-xl px-3 py-1.5 border border-slate-200 focus:outline-none">
             <option value="recent">Recently Created</option>
             <option value="views">Most Views</option>
+            <option value="reactions">Most Reactions &amp; Replies ❤️</option>
             <option value="event">Special Event Date</option>
             <option value="recipient">Recipient Name (A-Z)</option>
           </select>
@@ -284,7 +285,7 @@
               <th class="py-3.5 px-4">Lifecycle Status</th>
               <th class="py-3.5 px-4">Moderation</th>
               <th class="py-3.5 px-4">Tier / Pass</th>
-              <th class="py-3.5 px-4 text-center">Views</th>
+              <th class="py-3.5 px-4 text-center">Views &amp; Engagement</th>
               <th class="py-3.5 px-4">Celebration URL</th>
               <th class="py-3.5 px-4 text-right">Administrative Actions</th>
             </tr>
@@ -400,6 +401,8 @@
       filtered.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
     } else if (currentSort === 'views') {
       filtered.sort((a, b) => (b.views || 0) - (a.views || 0));
+    } else if (currentSort === 'reactions') {
+      filtered.sort((a, b) => (b.reactionCount || 0) - (a.reactionCount || 0));
     } else if (currentSort === 'event') {
       filtered.sort((a, b) => new Date(b.eventDate || 0) - new Date(a.eventDate || 0));
     } else if (currentSort === 'recipient') {
@@ -421,6 +424,15 @@
       const isFlagged = w.isFlagged || w.moderationStatus === 'flagged';
       const publicSlug = w.slug || w.id;
       const publicUrl = `/w/${publicSlug}`;
+      const isOpened = (Number(w.views) || 0) > 0 || Boolean(w.firstViewedAt);
+      const avgSec = Number(w.avgViewSeconds || 0);
+      const reactionCount = Number(w.reactionCount || 0);
+      const isCountdownActive = w.unlockAt && new Date(w.unlockAt).getTime() > Date.now();
+      const lockBadge = w.isPinLocked
+        ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200" title="Secret PIN Protected">🔐 PIN</span>`
+        : (isCountdownActive
+          ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-50 text-purple-700 border border-purple-200" title="Scheduled Unlock: ${w.unlockAt}">⏳ Lock</span>`
+          : '');
 
       let lifecycleBadge = `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 w-fit"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Live</span>`;
       if (isUpcoming) {
@@ -439,8 +451,9 @@
       return `
         <tr class="hover:bg-surface-container-high/40 transition">
           <td class="py-3 px-4">
-            <div class="font-bold text-on-surface text-sm flex items-center gap-1.5">
+            <div class="font-bold text-on-surface text-sm flex items-center gap-1.5 flex-wrap">
               <span>${w.recipientName || 'Loved One'}</span>
+              ${lockBadge}
             </div>
             <div class="text-[11px] text-primary font-semibold truncate max-w-xs">${w.templateName || w.templateId}</div>
           </td>
@@ -464,8 +477,20 @@
               : '<span class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-surface-container-high text-on-surface-variant">Free</span>'
             }
           </td>
-          <td class="py-3 px-4 text-center font-mono text-slate-600 font-bold">
-            ${w.views || 0}
+          <td class="py-3 px-4 text-center">
+            <div class="flex flex-col items-center gap-1">
+              <div class="flex items-center gap-1.5">
+                <span class="font-mono text-slate-700 font-bold text-xs">${w.views || 0} views</span>
+                ${isOpened
+                  ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200" title="First opened: ${w.firstViewedAt || 'Watched'}">✅ Seen</span>`
+                  : `<span class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-slate-100 text-slate-500">🕒 Unopened</span>`
+                }
+              </div>
+              <div class="flex items-center gap-1.5 text-[10px]">
+                ${avgSec > 0 ? `<span class="text-slate-500 font-mono" title="Average watch time">⏱️ ${avgSec}s avg</span>` : ''}
+                ${reactionCount > 0 ? `<span class="px-1.5 py-0.2 rounded-full bg-rose-50 text-rose-600 border border-rose-200 font-bold" title="${reactionCount} Recipient Reactions / Replies">❤️ ${reactionCount}</span>` : ''}
+              </div>
+            </div>
           </td>
           <td class="py-3 px-4 font-mono text-[11px]">
             <a href="${publicUrl}" target="_blank" class="text-slate-600 hover:underline flex items-center gap-1 max-w-[140px] truncate">
@@ -576,6 +601,82 @@
           <div class="p-3 rounded-xl bg-surface-container-low border border-slate-200">
             <div class="text-[10px] font-bold text-outline uppercase">Creator</div>
             <div class="font-bold text-xs text-on-surface mt-1 truncate" title="${creator.email || 'Anonymous'}">${creator.displayName || 'Guest'}</div>
+          </div>
+        </div>
+
+        <!-- Creator View Analytics, Privacy Lock & Recipient Replies -->
+        <div class="wm-card p-4 rounded-2xl bg-surface-container-low border border-slate-200 space-y-3">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <h4 class="font-bold text-xs uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[16px]">insights</span>
+              <span>Creator View Analytics &amp; Recipient Replies</span>
+            </h4>
+            <div class="flex items-center gap-1.5">
+              ${(Number(wish.views) || 0) > 0 || wish.firstViewedAt
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">✅ Seen / Opened</span>`
+                : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">🕒 Not Opened Yet</span>`
+              }
+              ${wish.isPinLocked
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200">🔐 PIN Protected${wish.pinHint ? ` (Hint: ${wish.pinHint})` : ''}</span>`
+                : ''
+              }
+              ${wish.unlockAt
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-50 text-purple-700 border border-purple-200">⏳ Unlock: ${new Date(wish.unlockAt).toLocaleString()}</span>`
+                : ''
+              }
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200">
+              <div class="text-[10px] font-bold text-slate-400 uppercase">First Opened</div>
+              <div class="font-bold text-slate-700 mt-0.5">${wish.firstViewedAt ? new Date(wish.firstViewedAt).toLocaleString() : 'Not opened yet'}</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200">
+              <div class="text-[10px] font-bold text-slate-400 uppercase">Last Viewed</div>
+              <div class="font-bold text-slate-700 mt-0.5">${wish.lastViewedAt ? new Date(wish.lastViewedAt).toLocaleString() : '—'}</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200">
+              <div class="text-[10px] font-bold text-slate-400 uppercase">Avg Watch Time</div>
+              <div class="font-bold text-slate-700 mt-0.5">${Number(wish.avgViewSeconds || 0)}s (${Number(wish.viewSessions || 0)} sessions)</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200">
+              <div class="text-[10px] font-bold text-slate-400 uppercase">Total Watch Time</div>
+              <div class="font-bold text-slate-700 mt-0.5">${Number(wish.totalViewSeconds || 0)}s</div>
+            </div>
+          </div>
+
+          ${Object.keys(wish.emojiCounts || {}).length > 0 ? `
+            <div class="flex items-center gap-2 flex-wrap pt-1">
+              <span class="text-[10px] font-bold uppercase text-slate-400">Reactions:</span>
+              ${Object.entries(wish.emojiCounts || {}).map(([emoji, count]) => `
+                <span class="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">${emoji} ${count}</span>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <div class="space-y-2 pt-1">
+            <div class="text-[10px] font-bold uppercase text-slate-400">💌 Recipient Thank-You Replies (${(data.reactions || wish.latestReactions || []).length})</div>
+            ${(data.reactions || wish.latestReactions || []).length === 0
+              ? `<div class="text-xs text-slate-400 italic">No reactions or thank-you replies received yet.</div>`
+              : `<div class="max-h-44 overflow-y-auto space-y-2 pr-1">
+                  ${(data.reactions || wish.latestReactions || []).map(r => `
+                    <div class="p-2.5 rounded-xl bg-white border border-slate-200 flex items-start gap-2.5">
+                      <span class="text-lg leading-none">${r.emoji || '❤️'}</span>
+                      <div class="flex-1 min-w-0">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-bold text-xs text-slate-800">${r.replyName || r.reply_name || wish.recipientName || 'Recipient'}</span>
+                          <span class="text-[10px] text-slate-400 font-mono">${r.createdAt || r.created_at ? new Date(r.createdAt || r.created_at).toLocaleString() : ''}</span>
+                        </div>
+                        ${(r.replyMessage || r.reply_message)
+                          ? `<p class="text-xs text-slate-600 mt-0.5 break-words">"${r.replyMessage || r.reply_message}"</p>`
+                          : `<p class="text-[11px] text-slate-400 italic mt-0.5">Sent a ${r.emoji || '❤️'} reaction</p>`
+                        }
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>`
+            }
           </div>
         </div>
 

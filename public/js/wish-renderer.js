@@ -194,6 +194,19 @@
     }
     applyRecipientTheme(customData);
     renderCreatorPreviewToolbar(status, isCreatorPreview);
+    if (!isCreatorPreview && currentRawWish && currentRawWish.locked) {
+      if (window2.WishEngagementUI && typeof window2.WishEngagementUI.renderLockScreen === "function") {
+        window2.WishEngagementUI.renderLockScreen(currentRawWish);
+        const loadingScreen = document.getElementById("wish-loading-screen");
+        if (loadingScreen) loadingScreen.classList.add("hidden");
+        return;
+      }
+    } else if (window2.WishEngagementUI && typeof window2.WishEngagementUI.hideLockScreen === "function") {
+      window2.WishEngagementUI.hideLockScreen();
+      if (!isCreatorPreview && currentRawWish && (currentRawWish.slug || currentRawWish.id)) {
+        window2.WishEngagementUI.mountForUnlockedWish(currentRawWish, customData);
+      }
+    }
     const sanitizedData = window2.WishLifecycle ? window2.WishLifecycle.sanitizeWishDataForStatus(customData, status, isCreatorPreview) : customData;
     if (status === "upcoming" && !isCreatorPreview) {
       renderUpcomingExperience(sanitizedData, template, eventDate);
@@ -1896,6 +1909,533 @@
     }
     triggerConfettiBurst(50);
   }
+  // ============================================================================
+  // PART 54: PRIVACY LOCK SCREENS (COUNTDOWN + PIN), REACTIONS & VIEW ANALYTICS
+  // ============================================================================
+  const EMOJIS = ["❤️", "🥹", "🎉", "🔥", "🙏", "😍", "🎂"];
+  let activeLockTimer = null;
+  let selectedReactionEmoji = "❤️";
+  let reactionCountsMap = {};
+  let activeUnlockToken = "";
+  let durationTrackerStartedFor = null;
+  let visibleStartMs = null;
+  let accumulatedVisibleMs = 0;
+  let sentInitialSessionFlag = false;
+  let engagementFlushInterval = null;
+
+  function escapeUiHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getStoredUnlockToken(wishId) {
+    if (!wishId) return "";
+    try {
+      return sessionStorage.getItem("wm_unlock_" + wishId) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function storeUnlockToken(wishId, token) {
+    if (!wishId || !token) return;
+    activeUnlockToken = token;
+    try {
+      sessionStorage.setItem("wm_unlock_" + wishId, token);
+    } catch (_) {}
+  }
+
+  async function refetchUnlockedWish(slugOrId, token) {
+    const headers = { Accept: "application/json" };
+    if (token) headers["x-wish-unlock-token"] = token;
+    const res = await fetch(`/api/public/wishes/${encodeURIComponent(slugOrId)}`, { headers, credentials: "include" });
+    const data = await res.json().catch(() => ({}));
+    if (data && data.success && data.wish) {
+      currentRawWish = data.wish;
+      currentTemplate = data.template || currentTemplate;
+      window2.currentRawWish = currentRawWish;
+      window2.currentTemplate = currentTemplate;
+      const cd = extractCustomDataObject(currentRawWish);
+      renderWishLifecycleRouter(cd, currentTemplate);
+      return true;
+    }
+    return false;
+  }
+
+  function hideLockScreen() {
+    if (activeLockTimer) {
+      clearInterval(activeLockTimer);
+      activeLockTimer = null;
+    }
+    const lockEl = document.getElementById("wish-lock-screen");
+    if (lockEl) {
+      lockEl.classList.add("hidden");
+      lockEl.innerHTML = "";
+    }
+    const pill = document.getElementById("floating-music-pill");
+    if (pill) pill.classList.remove("hidden");
+  }
+
+  function renderLockScreen(wish) {
+    if (activeLockTimer) {
+      clearInterval(activeLockTimer);
+      activeLockTimer = null;
+    }
+    const lockEl = document.getElementById("wish-lock-screen");
+    if (!lockEl) return;
+    const pill = document.getElementById("floating-music-pill");
+    if (pill) pill.classList.add("hidden");
+    const fabWrap = document.getElementById("wm-reaction-fab-wrap");
+    if (fabWrap) fabWrap.classList.add("hidden");
+    const inlineBar = document.getElementById("wm-inline-reaction-bar");
+    if (inlineBar) inlineBar.classList.add("hidden");
+
+    const slugOrId = wish.slug || wish.id;
+    const recipient = escapeUiHtml(wish.recipientName || (wish.customData && wish.customData.recipient_name) || "Someone Special");
+    const sender = escapeUiHtml(wish.buyerName || (wish.customData && wish.customData.sender_name) || "Someone Who Loves You");
+
+    // If PIN locked and we already have a stored token in this browser session, try auto-unlocking seamlessly
+    if (wish.lockType === "pin") {
+      const savedToken = getStoredUnlockToken(wish.id);
+      if (savedToken && !wish._autoUnlockTried) {
+        wish._autoUnlockTried = true;
+        refetchUnlockedWish(slugOrId, savedToken).then((ok) => {
+          if (!ok || (currentRawWish && currentRawWish.locked)) {
+            renderPinLockCard(lockEl, wish, recipient, sender);
+          }
+        }).catch(() => renderPinLockCard(lockEl, wish, recipient, sender));
+        return;
+      }
+      renderPinLockCard(lockEl, wish, recipient, sender);
+      return;
+    }
+
+    // Scheduled Midnight Unlock Countdown Screen
+    const unlockAtMs = wish.unlockAt ? new Date(wish.unlockAt).getTime() : 0;
+    const serverNowMs = wish.serverNow ? new Date(wish.serverNow).getTime() : Date.now();
+    const clockOffsetMs = Number.isFinite(serverNowMs) ? (serverNowMs - Date.now()) : 0;
+    const formattedUnlock = unlockAtMs
+      ? new Date(unlockAtMs).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })
+      : "";
+
+    lockEl.classList.remove("hidden");
+    lockEl.innerHTML = `
+      <div class="relative w-full max-w-md rounded-3xl bg-white/10 backdrop-blur-2xl border border-white/20 p-6 sm:p-8 text-center shadow-2xl space-y-5">
+        <div class="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-indigo-500 via-purple-600 to-pink-500 flex items-center justify-center text-4xl shadow-2xl shadow-purple-500/40 animate-pulse">
+          ⏳
+        </div>
+        <div>
+          <span class="inline-block px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-[10px] font-black uppercase tracking-widest text-indigo-200">
+            Scheduled Surprise Reveal
+          </span>
+          <h1 class="text-2xl sm:text-3xl font-display font-black text-white mt-3 leading-tight">
+            A Special Surprise for ${recipient}
+          </h1>
+          <p class="text-xs sm:text-sm text-purple-200/80 mt-1.5">
+            Crafted with love by <strong class="text-pink-300">${sender}</strong>
+          </p>
+        </div>
+
+        <div class="grid grid-cols-4 gap-2 sm:gap-3" id="wm-lock-countdown-grid">
+          <div class="p-3 rounded-2xl bg-black/40 border border-white/15">
+            <div class="text-2xl sm:text-3xl font-display font-black text-white" id="wm-cd-days">00</div>
+            <div class="text-[10px] font-bold text-purple-300 uppercase mt-0.5">Days</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-black/40 border border-white/15">
+            <div class="text-2xl sm:text-3xl font-display font-black text-pink-300" id="wm-cd-hours">00</div>
+            <div class="text-[10px] font-bold text-purple-300 uppercase mt-0.5">Hours</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-black/40 border border-white/15">
+            <div class="text-2xl sm:text-3xl font-display font-black text-purple-300" id="wm-cd-mins">00</div>
+            <div class="text-[10px] font-bold text-purple-300 uppercase mt-0.5">Mins</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-black/40 border border-white/15">
+            <div class="text-2xl sm:text-3xl font-display font-black text-amber-300" id="wm-cd-secs">00</div>
+            <div class="text-[10px] font-bold text-purple-300 uppercase mt-0.5">Secs</div>
+          </div>
+        </div>
+
+        <div class="px-4 py-2.5 rounded-2xl bg-pink-500/15 border border-pink-400/30 text-xs sm:text-sm font-bold text-pink-100" id="wm-cd-status-line">
+          Your surprise unlocks soon 🔒
+        </div>
+        ${formattedUnlock ? `<p class="text-[11px] text-purple-200/70">Unlocks on ${escapeUiHtml(formattedUnlock)}</p>` : ""}
+      </div>
+    `;
+
+    let unlockingTriggered = false;
+    const tick = () => {
+      const nowServerApprox = Date.now() + clockOffsetMs;
+      const diff = Math.max(0, unlockAtMs - nowServerApprox);
+      const d = Math.floor(diff / 86400000);
+      const h = Math.floor((diff % 86400000) / 3600000);
+      const m = Math.floor((diff % 3600000) / 60000);
+      const s = Math.floor((diff % 60000) / 1000);
+      const pad = (n) => String(n).padStart(2, "0");
+
+      const elD = document.getElementById("wm-cd-days");
+      const elH = document.getElementById("wm-cd-hours");
+      const elM = document.getElementById("wm-cd-mins");
+      const elS = document.getElementById("wm-cd-secs");
+      const line = document.getElementById("wm-cd-status-line");
+      if (elD) elD.textContent = pad(d);
+      if (elH) elH.textContent = pad(h);
+      if (elM) elM.textContent = pad(m);
+      if (elS) elS.textContent = pad(s);
+      if (line) {
+        line.textContent = diff > 0
+          ? `Your surprise unlocks in ${d > 0 ? d + "d " : ""}${pad(h)}h ${pad(m)}m ${pad(s)}s 🔒`
+          : "✨ Unlocking your surprise now...";
+      }
+      if (diff <= 0 && !unlockingTriggered) {
+        unlockingTriggered = true;
+        if (activeLockTimer) {
+          clearInterval(activeLockTimer);
+          activeLockTimer = null;
+        }
+        setTimeout(() => {
+          refetchUnlockedWish(slugOrId, getStoredUnlockToken(wish.id)).then(() => {
+            if (typeof window2.confetti === "function") {
+              window2.confetti({ particleCount: 90, spread: 80, origin: { y: 0.6 } });
+            }
+          });
+        }, 500);
+      }
+    };
+    tick();
+    activeLockTimer = setInterval(tick, 1000);
+  }
+
+  function renderPinLockCard(lockEl, wish, recipient, sender) {
+    const hint = escapeUiHtml(wish.pinHint || "");
+    const slugOrId = wish.slug || wish.id;
+    lockEl.classList.remove("hidden");
+    lockEl.innerHTML = `
+      <div id="wm-pin-lock-card" class="relative w-full max-w-md rounded-3xl bg-white/10 backdrop-blur-2xl border border-white/20 p-6 sm:p-8 text-center shadow-2xl space-y-5">
+        <div class="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-pink-500 via-rose-500 to-purple-600 flex items-center justify-center text-4xl shadow-2xl shadow-pink-500/40">
+          🔐
+        </div>
+        <div>
+          <span class="inline-block px-3 py-1 rounded-full bg-pink-500/20 border border-pink-400/30 text-[10px] font-black uppercase tracking-widest text-pink-200">
+            Private Passcode Protected
+          </span>
+          <h1 class="text-2xl sm:text-3xl font-display font-black text-white mt-3 leading-tight">
+            Private Surprise for ${recipient}
+          </h1>
+          <p class="text-xs sm:text-sm text-purple-200/80 mt-1.5">
+            Sent with love by <strong class="text-pink-300">${sender}</strong>
+          </p>
+        </div>
+
+        ${hint ? `
+          <div class="px-4 py-2.5 rounded-2xl bg-amber-400/15 border border-amber-300/35 text-amber-100 text-xs sm:text-sm font-semibold">
+            💡 Hint: ${hint}
+          </div>
+        ` : ""}
+
+        <form id="wm-pin-unlock-form" class="space-y-3">
+          <div class="relative flex items-center">
+            <input type="password" id="wm-pin-unlock-input" maxlength="20" autocomplete="off" placeholder="Enter Secret PIN / Answer" class="w-full text-center tracking-widest px-4 py-3.5 pr-11 rounded-2xl bg-black/40 border-2 border-white/20 focus:border-pink-400 text-white placeholder-purple-300/60 font-bold text-base focus:outline-none transition"/>
+            <button type="button" id="wm-pin-eye-btn" class="absolute right-3 text-purple-200 hover:text-white text-base cursor-pointer" aria-label="Toggle visibility">👁️</button>
+          </div>
+          <div id="wm-pin-unlock-error" class="hidden p-2.5 rounded-xl bg-rose-500/25 border border-rose-400/40 text-rose-100 text-xs font-bold"></div>
+          <button type="submit" id="wm-pin-unlock-submit" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-extrabold text-sm shadow-xl shadow-pink-500/30 transition cursor-pointer">
+            Unlock My Surprise ✨
+          </button>
+        </form>
+      </div>
+    `;
+
+    const inputEl = document.getElementById("wm-pin-unlock-input");
+    const eyeBtn = document.getElementById("wm-pin-eye-btn");
+    const formEl = document.getElementById("wm-pin-unlock-form");
+    const errEl = document.getElementById("wm-pin-unlock-error");
+    const submitBtn = document.getElementById("wm-pin-unlock-submit");
+    const cardEl = document.getElementById("wm-pin-lock-card");
+
+    if (eyeBtn && inputEl) {
+      eyeBtn.onclick = () => {
+        inputEl.type = inputEl.type === "password" ? "text" : "password";
+      };
+    }
+    if (inputEl) setTimeout(() => inputEl.focus(), 100);
+
+    if (formEl) {
+      formEl.onsubmit = async (e) => {
+        e.preventDefault();
+        const pin = inputEl ? inputEl.value.trim() : "";
+        if (!pin) {
+          if (errEl) {
+            errEl.textContent = "Please enter the secret passcode.";
+            errEl.classList.remove("hidden");
+          }
+          return;
+        }
+        if (errEl) errEl.classList.add("hidden");
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Verifying...";
+        }
+        try {
+          const res = await fetch(`/api/public/wishes/${encodeURIComponent(slugOrId)}/unlock`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ pin })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.success || !data.wish) {
+            if (cardEl) {
+              cardEl.classList.remove("wm-shake-error");
+              void cardEl.offsetWidth;
+              cardEl.classList.add("wm-shake-error");
+            }
+            if (errEl) {
+              errEl.textContent = (data && data.error && data.error.message) || data.message || "Incorrect passcode. Please try again.";
+              errEl.classList.remove("hidden");
+            }
+            return;
+          }
+          if (data.unlockToken) storeUnlockToken(data.wish.id || wish.id, data.unlockToken);
+          currentRawWish = data.wish;
+          currentTemplate = data.template || currentTemplate;
+          window2.currentRawWish = currentRawWish;
+          window2.currentTemplate = currentTemplate;
+          hideLockScreen();
+          renderWishLifecycleRouter(extractCustomDataObject(currentRawWish), currentTemplate);
+          if (typeof window2.confetti === "function") {
+            window2.confetti({ particleCount: 100, spread: 85, origin: { y: 0.6 } });
+          }
+        } catch (_) {
+          if (errEl) {
+            errEl.textContent = "Network error while verifying passcode. Please try again.";
+            errEl.classList.remove("hidden");
+          }
+        } finally {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Unlock My Surprise ✨";
+          }
+        }
+      };
+    }
+  }
+
+  function renderReactionEmojiButtons() {
+    const picker = document.getElementById("wm-reaction-emoji-picker");
+    if (picker) {
+      picker.innerHTML = EMOJIS.map((em) => {
+        const count = reactionCountsMap[em] || 0;
+        const isSel = em === selectedReactionEmoji;
+        return `
+          <button type="button" data-emoji="${em}" onclick="window.WishEngagementUI.selectEmoji('${em}')" class="flex flex-col items-center justify-center py-2 px-1 rounded-2xl border transition cursor-pointer ${isSel ? "bg-pink-500/30 border-pink-400 scale-105 shadow-md" : "bg-white/5 border-white/15 hover:bg-white/15"}">
+            <span class="text-xl leading-none">${em}</span>
+            <span class="text-[10px] font-bold text-purple-200 mt-1">${count > 0 ? count : ""}</span>
+          </button>
+        `;
+      }).join("");
+    }
+    const inlineRow = document.getElementById("wm-inline-emoji-row");
+    if (inlineRow) {
+      inlineRow.innerHTML = EMOJIS.map((em) => {
+        const count = reactionCountsMap[em] || 0;
+        return `
+          <button type="button" onclick="window.WishEngagementUI.quickReact('${em}')" class="px-3 py-1.5 rounded-full bg-white/10 hover:bg-pink-500/30 border border-white/20 text-white text-sm font-bold flex items-center gap-1 transition active:scale-95 cursor-pointer">
+            <span>${em}</span>
+            ${count > 0 ? `<span class="text-[11px] text-pink-200">${count}</span>` : ""}
+          </button>
+        `;
+      }).join("");
+    }
+  }
+
+  function updateFabReactionCount(total) {
+    const badge = document.getElementById("wm-reaction-fab-count");
+    if (!badge) return;
+    if (total > 0) {
+      badge.textContent = String(total);
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
+
+  function startViewDurationBeacon(slugOrId) {
+    if (!slugOrId || durationTrackerStartedFor === slugOrId) return;
+    durationTrackerStartedFor = slugOrId;
+    visibleStartMs = document.visibilityState === "visible" ? Date.now() : null;
+    accumulatedVisibleMs = 0;
+    sentInitialSessionFlag = false;
+
+    const flush = (useBeacon = false) => {
+      if (visibleStartMs !== null) {
+        accumulatedVisibleMs += Math.max(0, Date.now() - visibleStartMs);
+        visibleStartMs = document.visibilityState === "visible" ? Date.now() : null;
+      }
+      const secs = Math.floor(accumulatedVisibleMs / 1000);
+      if (secs < 1) return;
+      accumulatedVisibleMs -= secs * 1000;
+      const payloadObj = { durationSeconds: secs, isNewSession: !sentInitialSessionFlag };
+      sentInitialSessionFlag = true;
+      const url = `/api/public/wishes/${encodeURIComponent(slugOrId)}/engagement`;
+      try {
+        if (useBeacon && navigator.sendBeacon) {
+          const blob = new Blob([JSON.stringify(payloadObj)], { type: "application/json" });
+          navigator.sendBeacon(url, blob);
+        } else {
+          fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            keepalive: true,
+            body: JSON.stringify(payloadObj)
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    };
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        flush(true);
+      } else {
+        visibleStartMs = Date.now();
+      }
+    });
+    window2.addEventListener("pagehide", () => flush(true));
+    if (engagementFlushInterval) clearInterval(engagementFlushInterval);
+    engagementFlushInterval = setInterval(() => {
+      if (document.visibilityState === "visible") flush(false);
+    }, 20000);
+  }
+
+  function mountForUnlockedWish(wish, customData) {
+    const slugOrId = wish.slug || wish.id;
+    if (!slugOrId) return;
+    const fabWrap = document.getElementById("wm-reaction-fab-wrap");
+    if (fabWrap) fabWrap.classList.remove("hidden");
+    const inlineBar = document.getElementById("wm-inline-reaction-bar");
+    if (inlineBar) inlineBar.classList.remove("hidden");
+    renderReactionEmojiButtons();
+
+    const sender = (customData && (customData.sender_name || customData.senderName)) || wish.buyerName || "your sender";
+    const recipient = (customData && (customData.recipient_name || customData.recipientName)) || wish.recipientName || "";
+    const sub = document.getElementById("wm-reaction-modal-subtitle");
+    if (sub) sub.textContent = `${sender} will be notified immediately when you react!`;
+    const nameInput = document.getElementById("wm-reaction-name-input");
+    if (nameInput && !nameInput.value && recipient && recipient !== "Someone Special") {
+      nameInput.value = recipient;
+    }
+
+    // Load current emoji reaction counts
+    fetch(`/api/public/wishes/${encodeURIComponent(slugOrId)}/reactions`, { headers: { Accept: "application/json" } })
+      .then((r) => r.json())
+      .then((data) => {
+        if (data && data.success) {
+          reactionCountsMap = data.emojiCounts || {};
+          updateFabReactionCount(Number(data.totalReactions || 0));
+          renderReactionEmojiButtons();
+        }
+      })
+      .catch(() => {});
+
+    startViewDurationBeacon(slugOrId);
+  }
+
+  window2.WishEngagementUI = {
+    renderLockScreen,
+    hideLockScreen,
+    mountForUnlockedWish,
+    openModal() {
+      const modal = document.getElementById("wm-reaction-modal");
+      if (!modal) return;
+      renderReactionEmojiButtons();
+      const fb = document.getElementById("wm-reaction-feedback");
+      if (fb) fb.classList.add("hidden");
+      modal.classList.remove("hidden");
+    },
+    closeModal() {
+      const modal = document.getElementById("wm-reaction-modal");
+      if (modal) modal.classList.add("hidden");
+    },
+    selectEmoji(em) {
+      selectedReactionEmoji = em;
+      renderReactionEmojiButtons();
+    },
+    quickReact(em) {
+      selectedReactionEmoji = em;
+      this.openModal();
+    },
+    async submitReaction() {
+      if (!currentRawWish) return;
+      const slugOrId = currentRawWish.slug || currentRawWish.id;
+      const nameInput = document.getElementById("wm-reaction-name-input");
+      const msgInput = document.getElementById("wm-reaction-msg-input");
+      const fb = document.getElementById("wm-reaction-feedback");
+      const btn = document.getElementById("wm-reaction-submit-btn");
+
+      const replyName = nameInput ? nameInput.value.trim() : "";
+      const replyMessage = msgInput ? msgInput.value.trim() : "";
+      const token = activeUnlockToken || getStoredUnlockToken(currentRawWish.id);
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Sending...";
+      }
+      try {
+        const headers = { "Content-Type": "application/json", Accept: "application/json" };
+        if (token) headers["x-wish-unlock-token"] = token;
+        const res = await fetch(`/api/public/wishes/${encodeURIComponent(slugOrId)}/reactions`, {
+          method: "POST",
+          headers,
+          credentials: "include",
+          body: JSON.stringify({
+            emoji: selectedReactionEmoji,
+            replyName,
+            replyMessage,
+            ...(token ? { unlockToken: token } : {})
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          if (fb) {
+            fb.className = "p-2.5 rounded-xl text-xs font-semibold text-center bg-rose-500/25 border border-rose-400/40 text-rose-100";
+            fb.textContent = (data && data.error && data.error.message) || data.message || "Could not send reaction right now.";
+            fb.classList.remove("hidden");
+          }
+          return;
+        }
+        if (data.summary) {
+          reactionCountsMap = data.summary.emojiCounts || {};
+          updateFabReactionCount(Number(data.summary.totalReactions || 0));
+          renderReactionEmojiButtons();
+        }
+        if (msgInput) msgInput.value = "";
+        if (fb) {
+          fb.className = "p-2.5 rounded-xl text-xs font-semibold text-center bg-emerald-500/25 border border-emerald-400/40 text-emerald-100";
+          fb.textContent = `Sent ${selectedReactionEmoji} Thank-You to ${(currentRawWish.buyerName || "your sender")}! 💖`;
+          fb.classList.remove("hidden");
+        }
+        if (typeof window2.confetti === "function") {
+          window2.confetti({ particleCount: 70, spread: 70, origin: { y: 0.7 } });
+        }
+      } catch (_) {
+        if (fb) {
+          fb.className = "p-2.5 rounded-xl text-xs font-semibold text-center bg-rose-500/25 border border-rose-400/40 text-rose-100";
+          fb.textContent = "Network error. Please try again.";
+          fb.classList.remove("hidden");
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Send Reaction & Thank You 💌";
+        }
+      }
+    }
+  };
+
   window2.WishRenderer = {
     blowCandle,
     openEnvelope,

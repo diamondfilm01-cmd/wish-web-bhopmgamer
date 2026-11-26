@@ -390,6 +390,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             customSlug: editWish.slug || editWish.customData && editWish.customData.customSlug || currentCustomData.customSlug
           };
           populateFormValuesFromState();
+          if (typeof window.__syncPrivacyLockUiFromData === "function") window.__syncPrivacyLockUiFromData(editWish);
           syncDataToIframe();
           showToast(`Editing wish for ${currentCustomData.recipient_name || "Recipient"} \u270F\uFE0F`);
         }
@@ -427,6 +428,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             ...targetDraft.customData
           };
           populateFormValuesFromState();
+          if (typeof window.__syncPrivacyLockUiFromData === "function") window.__syncPrivacyLockUiFromData(targetDraft);
           syncDataToIframe();
           showToast(`Restored draft for ${currentCustomData.recipient_name || "Recipient"} \u{1F4DD}`);
         }
@@ -4708,6 +4710,12 @@ function syncDataToIframe() {
     disabledIds: activeTemplate && Array.isArray(activeTemplate.disabledIds) ? activeTemplate.disabledIds : [],
     actions: selVar && Array.isArray(selVar.actions) ? selVar.actions : activeTemplate && Array.isArray(activeTemplate.actions) ? activeTemplate.actions : []
   };
+  if (typeof window.__flashLiveSyncIndicator === "function") {
+    window.__flashLiveSyncIndicator();
+  }
+  if (typeof window.__refreshLockPreviewOverlay === "function") {
+    window.__refreshLockPreviewOverlay();
+  }
   if (iframe.contentWindow) {
     iframe.contentWindow.postMessage({
       type: "WISHMAGIC_LIVE_UPDATE",
@@ -5040,7 +5048,8 @@ window.setDeviceViewport = function(mode) {
       const DESKTOP_W = 1280;
       const DESKTOP_H = 800;
       const scale = Math.min(1, availW / DESKTOP_W);
-      const scaledH = Math.round(DESKTOP_H * scale);
+      const maxFrameH = Math.max(460, Math.min(720, window.innerHeight - 170));
+      const scaledH = Math.min(Math.round(DESKTOP_H * scale), maxFrameH - 52);
       frame.style.height = scaledH + 52 + "px";
       if (iframe) {
         iframe.style.width = DESKTOP_W + "px";
@@ -5213,6 +5222,7 @@ window.saveDraftLocally = async function(isManualSave = false) {
               lockVersion: currentLockVersion,
               recipientName: currentCustomData.recipient_name || "Special Person",
               eventDate: currentCustomData.event_date || (/* @__PURE__ */ new Date()).toISOString().split("T")[0],
+              privacyLock: typeof window.__buildPrivacyLockPayload === "function" ? window.__buildPrivacyLockPayload({ forDraftAutosave: true }) : undefined,
               customData: currentCustomData
             })
           });
@@ -5244,6 +5254,7 @@ window.saveDraftLocally = async function(isManualSave = false) {
               templateId: activeTemplate.id,
               status: "draft",
               isDraft: true,
+              privacyLock: typeof window.__buildPrivacyLockPayload === "function" ? window.__buildPrivacyLockPayload({ forDraftAutosave: true }) : undefined,
               customData: {
                 ...currentCustomData,
                 isDraft: true
@@ -5622,8 +5633,16 @@ async function executeWishCreation(extraPayload = {}) {
     const { customData: _ignoredExtraCd, ...restExtraPayload } = extraPayload;
     const urlParamsForCamp = new URLSearchParams(window.location.search || "");
     const activeFestivalCampaignId = window._activeFestivalCampaignId || currentCustomData.festivalCampaignId || urlParamsForCamp.get("campaign") || urlParamsForCamp.get("campaignId") || activeTemplate && activeTemplate.festivalCampaign && activeTemplate.festivalCampaign.campaignId || null;
+    const privacyLockValidation = typeof window.__validatePrivacyLockBeforePublish === "function"
+      ? window.__validatePrivacyLockBeforePublish()
+      : { ok: true, payload: undefined };
+    if (!privacyLockValidation.ok) {
+      showToast("⚠️ " + privacyLockValidation.message);
+      return null;
+    }
     const payload = {
       templateId: activeTemplate.id,
+      ...(privacyLockValidation.payload ? { privacyLock: privacyLockValidation.payload } : {}),
       ...activeFestivalCampaignId ? { campaignId: activeFestivalCampaignId, festivalCampaignId: activeFestivalCampaignId } : {},
       templateVersionId: resolvedVersionId,
       linkType,
@@ -6542,3 +6561,416 @@ window.showFestivalCampaignExpiredNotice = function(message, details = {}) {
     </div>
   `;
 };
+
+
+// ============================================================================
+// PART 54: DESKTOP LIVE SYNC INDICATOR + SECRET PIN & MIDNIGHT UNLOCK CONTROLS
+// ============================================================================
+(function initWishPrivacyLockAndLiveSync() {
+  let liveSyncResetTimer = null;
+  let lockPreviewCountdownInterval = null;
+  let activePreviewLockMode = "wish";
+  let existingWishHasPin = false;
+
+  function toLocalDateTimeInputValue(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function showLockValidation(msg) {
+    const box = document.getElementById("privacy-lock-validation-msg");
+    if (!box) return;
+    if (!msg) {
+      box.classList.add("hidden");
+      box.textContent = "";
+      return;
+    }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+    const card = document.getElementById("surprise-privacy-lock-card");
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function ensureLockStateOnCustomData() {
+    if (!currentCustomData.surpriseLock || typeof currentCustomData.surpriseLock !== "object") {
+      currentCustomData.surpriseLock = {
+        pinEnabled: false,
+        pinHint: "",
+        scheduleEnabled: false,
+        unlockAt: ""
+      };
+    }
+    return currentCustomData.surpriseLock;
+  }
+
+  function updatePreviewLockModeBar() {
+    const btnCd = document.getElementById("btn-prev-mode-countdown");
+    const btnPin = document.getElementById("btn-prev-mode-pin");
+    const state = ensureLockStateOnCustomData();
+    if (btnCd) btnCd.classList.toggle("hidden", !state.scheduleEnabled);
+    if (btnPin) btnPin.classList.toggle("hidden", !state.pinEnabled);
+    if (activePreviewLockMode === "countdown" && !state.scheduleEnabled) {
+      window.setPreviewLockMode("wish");
+    } else if (activePreviewLockMode === "pin" && !state.pinEnabled) {
+      window.setPreviewLockMode("wish");
+    }
+  }
+
+  window.__flashLiveSyncIndicator = function() {
+    const pill = document.getElementById("live-sync-status-pill");
+    const text = document.getElementById("live-sync-status-text");
+    if (!pill) return;
+    pill.classList.remove("wm-live-sync-flash");
+    void pill.offsetWidth;
+    pill.classList.add("wm-live-sync-flash");
+    if (text) text.textContent = "✨ Updated live";
+    if (liveSyncResetTimer) clearTimeout(liveSyncResetTimer);
+    liveSyncResetTimer = setTimeout(() => {
+      if (text) text.textContent = "Live Sync";
+    }, 1400);
+  };
+
+  window.__refreshLockPreviewOverlay = function() {
+    const overlay = document.getElementById("sandbox-lock-preview-overlay");
+    if (!overlay) return;
+    if (lockPreviewCountdownInterval) {
+      clearInterval(lockPreviewCountdownInterval);
+      lockPreviewCountdownInterval = null;
+    }
+    if (activePreviewLockMode === "wish") {
+      overlay.classList.add("hidden");
+      return;
+    }
+    overlay.classList.remove("hidden");
+    const recipient = (currentCustomData.recipient_name || currentCustomData.recipientName || "Someone Special").replace(/</g, "&lt;");
+    const sender = (currentCustomData.sender_name || currentCustomData.senderName || "Someone Who Loves You").replace(/</g, "&lt;");
+    const state = ensureLockStateOnCustomData();
+
+    if (activePreviewLockMode === "whatsapp") {
+      const occasion = String((activeTemplate && activeTemplate.category) || currentCustomData.occasion || "Birthday").replace(/</g, "&lt;");
+      const photos = Array.isArray(currentCustomData.photos) ? currentCustomData.photos : [];
+      const isLockedCard = Boolean(state.pinEnabled || state.scheduleEnabled);
+      let ogImg = (!isLockedCard && (currentCustomData.cover_photo || (photos[0] && (photos[0].displayUrl || photos[0].url || photos[0].src)))) || (activeTemplate && activeTemplate.thumbnail) || "/assets/file_ab2082.webp";
+      if (String(ogImg).startsWith("data:")) ogImg = (activeTemplate && activeTemplate.thumbnail) || "/assets/file_ab2082.webp";
+      const ogTitle = state.scheduleEnabled
+        ? `⏳ A Surprise for ${recipient} is Counting Down! | WishMagic`
+        : (state.pinEnabled
+          ? `🔒 Private Surprise for ${recipient} | WishMagic`
+          : `${recipient}'s Special ${occasion} Surprise ✨ | WishMagic`);
+      const ogDesc = state.scheduleEnabled
+        ? `${sender} scheduled a magical ${occasion.toLowerCase()} surprise for ${recipient}. Tap to watch the live countdown unlock!`
+        : (state.pinEnabled
+          ? `${sender} sent a private passcode-protected surprise just for ${recipient}. Tap to unlock!`
+          : `A personalized ${occasion.toLowerCase()} surprise crafted with love by ${sender} for ${recipient}. Tap to open ✨`);
+      const slugSample = String(currentCustomData.customSlug || currentCustomData.slug || ("surprise-for-" + recipient.toLowerCase().replace(/[^a-z0-9]+/g, "-"))).replace(/^-|-$/g, "");
+      overlay.innerHTML = `
+        <div class="w-full max-w-sm text-left space-y-3">
+          <div class="text-center">
+            <span class="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-black uppercase tracking-wider">Live WhatsApp / Social Link Preview</span>
+          </div>
+          <div class="rounded-2xl bg-[#0b141a] p-3.5 border border-white/15 shadow-2xl">
+            <div class="rounded-xl bg-[#005c4b] p-2 text-white shadow-md space-y-2">
+              <div class="rounded-lg overflow-hidden bg-black/30 border border-white/10">
+                <img src="${ogImg}" alt="WhatsApp OG Preview" class="w-full h-36 object-cover"/>
+                <div class="p-2.5 bg-[#024c3f] space-y-1">
+                  <div class="text-xs font-extrabold text-white leading-snug">${ogTitle}</div>
+                  <div class="text-[11px] text-emerald-100/80 leading-snug line-clamp-2">${ogDesc}</div>
+                  <div class="text-[10px] text-emerald-200/70 font-mono">wishmagic.live</div>
+                </div>
+              </div>
+              <div class="text-xs text-sky-300 underline font-mono truncate px-1">https://wishmagic.live/w/${slugSample}</div>
+            </div>
+          </div>
+          <div class="text-center">
+            <button type="button" onclick="setPreviewLockMode('wish')" class="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer">
+              ← Back to Live Wish Preview
+            </button>
+          </div>
+        </div>
+      `;
+    } else if (activePreviewLockMode === "pin") {
+      const hint = String(state.pinHint || "").trim().replace(/</g, "&lt;");
+      overlay.innerHTML = `
+        <div class="w-full max-w-sm rounded-3xl bg-white/10 backdrop-blur-xl border border-white/20 p-6 shadow-2xl space-y-4">
+          <div class="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-tr from-pink-500 to-purple-600 flex items-center justify-center text-2xl shadow-lg">🔐</div>
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-widest text-pink-300">Private Surprise</span>
+            <h3 class="text-lg font-extrabold text-white mt-1">A Secret Wish for ${recipient}</h3>
+            <p class="text-xs text-purple-200/80 mt-1">Sent with love by ${sender}</p>
+          </div>
+          ${hint ? `<div class="px-3 py-2 rounded-xl bg-amber-400/15 border border-amber-300/30 text-amber-200 text-xs font-semibold">💡 Hint: ${hint}</div>` : ""}
+          <div class="space-y-2.5">
+            <input type="password" disabled value="••••" class="w-full text-center tracking-[0.35em] px-4 py-2.5 rounded-xl bg-black/40 border border-white/20 text-white font-bold text-sm"/>
+            <button type="button" onclick="setPreviewLockMode('wish')" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white font-extrabold text-xs shadow-lg cursor-pointer">
+              Unlock Surprise ✨ (Back to Wish)
+            </button>
+          </div>
+        </div>
+      `;
+    } else if (activePreviewLockMode === "countdown") {
+      const unlockIso = state.unlockAt || "";
+      const unlockDate = unlockIso ? new Date(unlockIso) : null;
+      const formattedUnlock = unlockDate && !Number.isNaN(unlockDate.getTime())
+        ? unlockDate.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+        : "Scheduled Time";
+      overlay.innerHTML = `
+        <div class="w-full max-w-md rounded-3xl bg-white/10 backdrop-blur-xl border border-white/20 p-6 shadow-2xl space-y-4">
+          <div class="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-tr from-indigo-500 via-purple-600 to-pink-500 flex items-center justify-center text-2xl shadow-lg animate-pulse">⏳</div>
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-widest text-indigo-300">Scheduled Reveal</span>
+            <h3 class="text-lg font-extrabold text-white mt-1">Surprise for ${recipient}</h3>
+            <p class="text-xs text-purple-200/80 mt-1">From ${sender} • Unlocks ${formattedUnlock}</p>
+          </div>
+          <div id="preview-countdown-digits" class="grid grid-cols-4 gap-2 text-center">
+            <div class="p-2.5 rounded-2xl bg-black/40 border border-white/15"><div class="text-xl font-black" data-unit="d">00</div><div class="text-[10px] text-purple-300 uppercase">Days</div></div>
+            <div class="p-2.5 rounded-2xl bg-black/40 border border-white/15"><div class="text-xl font-black" data-unit="h">04</div><div class="text-[10px] text-purple-300 uppercase">Hrs</div></div>
+            <div class="p-2.5 rounded-2xl bg-black/40 border border-white/15"><div class="text-xl font-black" data-unit="m">12</div><div class="text-[10px] text-purple-300 uppercase">Min</div></div>
+            <div class="p-2.5 rounded-2xl bg-black/40 border border-white/15"><div class="text-xl font-black" data-unit="s">30</div><div class="text-[10px] text-purple-300 uppercase">Sec</div></div>
+          </div>
+          <p class="text-xs font-semibold text-pink-200" id="preview-countdown-caption">Your surprise unlocks soon 🔒</p>
+          <button type="button" onclick="setPreviewLockMode('wish')" class="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer">
+            ← Back to Live Wish Preview
+          </button>
+        </div>
+      `;
+      const tick = () => {
+        if (!unlockDate || Number.isNaN(unlockDate.getTime())) return;
+        const diff = Math.max(0, unlockDate.getTime() - Date.now());
+        const d = Math.floor(diff / 86400000);
+        const h = Math.floor((diff % 86400000) / 3600000);
+        const m = Math.floor((diff % 3600000) / 60000);
+        const s = Math.floor((diff % 60000) / 1000);
+        const pad = (n) => String(n).padStart(2, "0");
+        const box = document.getElementById("preview-countdown-digits");
+        if (box) {
+          box.querySelector('[data-unit="d"]').textContent = pad(d);
+          box.querySelector('[data-unit="h"]').textContent = pad(h);
+          box.querySelector('[data-unit="m"]').textContent = pad(m);
+          box.querySelector('[data-unit="s"]').textContent = pad(s);
+        }
+        const cap = document.getElementById("preview-countdown-caption");
+        if (cap) {
+          cap.textContent = diff > 0
+            ? `Your surprise unlocks in ${d > 0 ? d + "d " : ""}${pad(h)}h ${pad(m)}m ${pad(s)}s 🔒`
+            : "Unlock time reached! Surprise reveals automatically ✨";
+        }
+      };
+      tick();
+      lockPreviewCountdownInterval = setInterval(tick, 1000);
+    }
+  };
+
+  window.setPreviewLockMode = function(mode) {
+    activePreviewLockMode = mode || "wish";
+    const modes = ["wish", "whatsapp", "countdown", "pin"];
+    modes.forEach((m) => {
+      const btn = document.getElementById(`btn-prev-mode-${m}`);
+      if (!btn) return;
+      if (m === activePreviewLockMode) {
+        btn.className = btn.className.replace(/bg-white\/10 hover:bg-white\/20 text-purple-100 font-semibold/g, "") + " bg-pink-600 text-white font-bold";
+      } else {
+        btn.className = btn.className.replace(/bg-pink-600 text-white font-bold/g, "") + " bg-white/10 hover:bg-white/20 text-purple-100 font-semibold";
+      }
+    });
+    window.__refreshLockPreviewOverlay();
+  };
+
+  window.handlePinLockToggle = function(enabled) {
+    const state = ensureLockStateOnCustomData();
+    state.pinEnabled = Boolean(enabled);
+    const wrap = document.getElementById("pin-lock-fields-wrap");
+    if (wrap) wrap.classList.toggle("hidden", !state.pinEnabled);
+    showLockValidation("");
+    updatePreviewLockModeBar();
+    window.__refreshLockPreviewOverlay();
+    window.__flashLiveSyncIndicator();
+    triggerAutosave();
+  };
+
+  window.handlePinInputChange = function() {
+    showLockValidation("");
+    window.__flashLiveSyncIndicator();
+    triggerAutosave();
+  };
+
+  window.handlePinHintChange = function() {
+    const state = ensureLockStateOnCustomData();
+    const hintInput = document.getElementById("input-wish-pin-hint");
+    state.pinHint = hintInput ? hintInput.value.trim().slice(0, 80) : "";
+    window.__refreshLockPreviewOverlay();
+    window.__flashLiveSyncIndicator();
+    triggerAutosave();
+  };
+
+  window.togglePinInputVisibility = function() {
+    const input = document.getElementById("input-wish-pin");
+    if (!input) return;
+    input.type = input.type === "password" ? "text" : "password";
+  };
+
+  window.handleScheduleUnlockToggle = function(enabled) {
+    const state = ensureLockStateOnCustomData();
+    state.scheduleEnabled = Boolean(enabled);
+    const wrap = document.getElementById("schedule-unlock-fields-wrap");
+    if (wrap) wrap.classList.toggle("hidden", !state.scheduleEnabled);
+    if (state.scheduleEnabled && !state.unlockAt) {
+      window.applyScheduleUnlockPreset("tonight_midnight");
+    }
+    showLockValidation("");
+    updatePreviewLockModeBar();
+    window.__refreshLockPreviewOverlay();
+    window.__flashLiveSyncIndicator();
+    triggerAutosave();
+  };
+
+  window.handleScheduleUnlockChange = function() {
+    const state = ensureLockStateOnCustomData();
+    const input = document.getElementById("input-wish-unlock-at");
+    const summary = document.getElementById("schedule-unlock-summary");
+    if (input && input.value) {
+      const parsed = new Date(input.value);
+      if (!Number.isNaN(parsed.getTime())) {
+        state.unlockAt = parsed.toISOString();
+        if (summary) {
+          summary.textContent = `🔒 Locked with live countdown until ${parsed.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}`;
+          summary.classList.remove("hidden");
+        }
+      }
+    } else {
+      state.unlockAt = "";
+      if (summary) summary.classList.add("hidden");
+    }
+    showLockValidation("");
+    window.__refreshLockPreviewOverlay();
+    window.__flashLiveSyncIndicator();
+    triggerAutosave();
+  };
+
+  window.applyScheduleUnlockPreset = function(preset) {
+    const now = new Date();
+    let target = new Date(now);
+    if (preset === "tonight_midnight") {
+      target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+    } else if (preset === "tomorrow_midnight") {
+      target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 0, 0, 0, 0);
+    } else if (preset === "event_midnight") {
+      const ev = String(currentCustomData.event_date || currentCustomData.eventDate || "").trim();
+      const parts = ev.split("-").map(Number);
+      if (parts.length === 3 && !Number.isNaN(parts[0])) {
+        target = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+      } else {
+        target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+      }
+    }
+    const input = document.getElementById("input-wish-unlock-at");
+    if (input) {
+      input.value = toLocalDateTimeInputValue(target.toISOString());
+    }
+    window.handleScheduleUnlockChange();
+  };
+
+  window.__buildPrivacyLockPayload = function(opts = {}) {
+    const state = ensureLockStateOnCustomData();
+    const pinInput = document.getElementById("input-wish-pin");
+    const hintInput = document.getElementById("input-wish-pin-hint");
+    const rawPin = pinInput ? pinInput.value.trim() : "";
+    const pinHint = hintInput ? hintInput.value.trim().slice(0, 80) : (state.pinHint || "");
+    const forDraft = Boolean(opts.forDraftAutosave);
+    const pinEnabled = Boolean(state.pinEnabled);
+    const scheduleEnabled = Boolean(state.scheduleEnabled);
+
+    if (forDraft && pinEnabled && rawPin.length < 4 && !existingWishHasPin) {
+      return {
+        pinEnabled: false,
+        pinHint,
+        scheduleEnabled: scheduleEnabled && Boolean(state.unlockAt),
+        unlockAt: scheduleEnabled ? (state.unlockAt || "") : ""
+      };
+    }
+
+    return {
+      pinEnabled,
+      ...(rawPin ? { pin: rawPin } : {}),
+      pinHint,
+      scheduleEnabled,
+      unlockAt: scheduleEnabled ? (state.unlockAt || "") : ""
+    };
+  };
+
+  window.__validatePrivacyLockBeforePublish = function() {
+    const state = ensureLockStateOnCustomData();
+    const pinInput = document.getElementById("input-wish-pin");
+    const rawPin = pinInput ? pinInput.value.trim() : "";
+    if (state.pinEnabled) {
+      if (!rawPin && !existingWishHasPin) {
+        const msg = "Please enter a 4 to 20 character passcode to enable Secret PIN Lock.";
+        showLockValidation(msg);
+        return { ok: false, message: msg };
+      }
+      if (rawPin && (rawPin.length < 4 || rawPin.length > 20)) {
+        const msg = "Secret passcode must be between 4 and 20 characters.";
+        showLockValidation(msg);
+        return { ok: false, message: msg };
+      }
+    }
+    if (state.scheduleEnabled && !state.unlockAt) {
+      const msg = "Please select an unlock date & time for Scheduled Midnight Unlock.";
+      showLockValidation(msg);
+      return { ok: false, message: msg };
+    }
+    showLockValidation("");
+    return { ok: true, payload: window.__buildPrivacyLockPayload({ forDraftAutosave: false }) };
+  };
+
+  window.__syncPrivacyLockUiFromData = function(source) {
+    if (!source || typeof source !== "object") return;
+    const cd = source.customData || source;
+    const lockMeta = cd.surpriseLock || cd.privacyLock || {};
+    const pinEnabled = Boolean(source.isPinLocked || lockMeta.pinEnabled);
+    const pinHint = String(source.pinHint || lockMeta.pinHint || "");
+    const unlockAt = String(source.unlockAt || lockMeta.unlockAt || "");
+    const scheduleEnabled = Boolean(unlockAt || lockMeta.scheduleEnabled);
+
+    existingWishHasPin = pinEnabled;
+    const state = ensureLockStateOnCustomData();
+    state.pinEnabled = pinEnabled;
+    state.pinHint = pinHint;
+    state.scheduleEnabled = scheduleEnabled;
+    state.unlockAt = unlockAt;
+
+    const pinChk = document.getElementById("switch-enable-pin-lock");
+    const pinWrap = document.getElementById("pin-lock-fields-wrap");
+    const pinBadge = document.getElementById("pin-already-set-badge");
+    const hintInput = document.getElementById("input-wish-pin-hint");
+    if (pinChk) pinChk.checked = pinEnabled;
+    if (pinWrap) pinWrap.classList.toggle("hidden", !pinEnabled);
+    if (pinBadge) pinBadge.classList.toggle("hidden", !existingWishHasPin);
+    if (hintInput) hintInput.value = pinHint;
+
+    const schChk = document.getElementById("switch-enable-schedule-unlock");
+    const schWrap = document.getElementById("schedule-unlock-fields-wrap");
+    const schInput = document.getElementById("input-wish-unlock-at");
+    const schSummary = document.getElementById("schedule-unlock-summary");
+    if (schChk) schChk.checked = scheduleEnabled;
+    if (schWrap) schWrap.classList.toggle("hidden", !scheduleEnabled);
+    if (schInput && unlockAt) schInput.value = toLocalDateTimeInputValue(unlockAt);
+    if (schSummary && unlockAt) {
+      const d = new Date(unlockAt);
+      if (!Number.isNaN(d.getTime())) {
+        schSummary.textContent = `🔒 Locked with live countdown until ${d.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}`;
+        schSummary.classList.remove("hidden");
+      }
+    }
+    updatePreviewLockModeBar();
+  };
+
+  // Sync lock UI once initial customData/wish finishes hydrating
+  setTimeout(() => {
+    if (currentCustomData && (currentCustomData.surpriseLock || currentCustomData.privacyLock)) {
+      window.__syncPrivacyLockUiFromData(currentCustomData);
+    }
+  }, 600);
+})();
