@@ -23,7 +23,8 @@ const BUNDLES = {
     'api-client.js',
     'firebase-auth.js',
     'auth-service.js',
-    'site-tracker.js'
+    'site-tracker.js',
+    'wish-performance.js'
   ],
   'marketplace.min.js': [
     'site-theme.js',
@@ -36,7 +37,8 @@ const BUNDLES = {
     'feature-access-service.js',
     'payment-service.js',
     'premium-lock-modal.js',
-    'search-manager.js'
+    'search-manager.js',
+    'wish-performance.js'
   ],
   'pricing.min.js': [
     'site-theme.js',
@@ -66,7 +68,9 @@ const BUNDLES = {
     'firebase-auth.js',
     'auth-service.js',
     'wish-link-suggestions.js',
-    'repositories.js'
+    'repositories.js',
+    'wish-performance.js',
+    'wish-message-templates.js'
   ],
   'customizer-commerce.min.js': [
     'plan-service.js',
@@ -99,7 +103,9 @@ const BUNDLES = {
     'feature-access-service.js',
     'template-section-system.js',
     'animation-effects-engine.js',
-    'public-interaction-engine.js'
+    'public-interaction-engine.js',
+    'wish-performance.js',
+    'story-card-generator.js'
   ],
   'admin-uploader.min.js': [
     'admin-template-uploader.js'

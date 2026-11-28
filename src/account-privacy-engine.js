@@ -8,8 +8,7 @@
  * Compatible with Cloudflare Workers (D1) and local Express dev runtime.
  */
 
-import { createAuditLogEntry, isAuthoritativeAdmin } from './admin-operations-engine.js';
-import { createInAppNotification } from './notification-engine.js';
+import { createAuditLogEntry } from './admin-operations-engine.js';
 
 // ============================================================================
 // 1. ENUMS & CONSTANTS

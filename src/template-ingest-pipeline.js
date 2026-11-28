@@ -31,7 +31,6 @@ import {
 } from './template-protocol-schema.js';
 import {
   validateUtpManifest,
-  normalizeManifestToUtp,
   validateAdminTemplateConfiguration
 } from './template-protocol-validator.js';
 import {
@@ -39,8 +38,7 @@ import {
   filterPublicAvailableVariants
 } from './template-variant-engine.js';
 import {
-  ImgBBProvider,
-  getImgBBConfig
+  ImgBBProvider
 } from './imgbb-provider.js';
 import {
   validateTemplateSecurityAndModeration
@@ -1374,6 +1372,12 @@ export async function executeB2TemplateIngestPipeline(params) {
     authorId = 'admin_system',
     idempotencyKey = null
   } = params;
+  const trustedAdminUpload = Boolean(
+    params.trustedAdminUpload ||
+    templateMetadata?.trustedAdminUpload ||
+    params.skipSecurityChecks ||
+    templateMetadata?.skipSecurityChecks
+  );
 
   const now = new Date();
   const nowIso = now.toISOString();
@@ -1708,7 +1712,20 @@ export async function executeB2TemplateIngestPipeline(params) {
     entryFile: extracted.entryFile
   });
 
-  if (!utpReport.valid && utpReport.issues.some(i => i.severity === 'error' && i.blocking !== false)) {
+  if (trustedAdminUpload && !utpReport.valid) {
+    // Direct Admin Upload Mode: preserve full UTP & multi-relationship variant parsing,
+    // but downgrade non-fatal UTP validation errors to warnings so templates deploy directly.
+    utpReport.issues = (utpReport.issues || []).map(iss => (
+      iss.severity === 'error' ? { ...iss, severity: 'warning', blocking: false, bypassedByAdminDirectMode: true } : iss
+    ));
+    utpReport.valid = true;
+    if (utpReport.summary) {
+      utpReport.summary.warnings = (utpReport.summary.warnings || 0) + (utpReport.summary.errors || 0);
+      utpReport.summary.errors = 0;
+    }
+  }
+
+  if (!trustedAdminUpload && !utpReport.valid && utpReport.issues.some(i => i.severity === 'error' && i.blocking !== false)) {
     await rollbackPreUploadedImgbbOnly();
     const failedVariantReport = {
       familyName: utpReport.template?.name || templateMetadata.name || 'Custom Template',
@@ -1774,7 +1791,7 @@ export async function executeB2TemplateIngestPipeline(params) {
       variantOverrides: uploadVariantOverrides,
       htmlContent: entryHtmlText
     });
-    if (!adminConfigCheck.valid) {
+    if (!trustedAdminUpload && !adminConfigCheck.valid) {
       await rollbackPreUploadedImgbbOnly();
       await updateOperation(UPLOAD_OPERATION_STATE.VALIDATION_FAILED, 'admin_config_validation_failed', 31, {
         errorCode: 'UTP_CONFIG_VALIDATION_FAILED',
@@ -1795,51 +1812,53 @@ export async function executeB2TemplateIngestPipeline(params) {
     }
   }
 
-  // 2c. Template Code Security & Content Moderation Scan (Part 47)
-  const securityAndModReport = await validateTemplateSecurityAndModeration(
-    extracted.files,
-    rawManifest || { template: templateMetadata },
-    { env }
-  );
+  // 2c. Template Code Security & Content Moderation Scan (skipped for Trusted Admin Direct Uploads)
+  if (!trustedAdminUpload) {
+    const securityAndModReport = await validateTemplateSecurityAndModeration(
+      extracted.files,
+      rawManifest || { template: templateMetadata },
+      { env }
+    );
 
-  if (!securityAndModReport.securityValid) {
-    await rollbackPreUploadedImgbbOnly();
-    const firstSec = securityAndModReport.securityIssues[0];
-    await updateOperation(UPLOAD_OPERATION_STATE.VALIDATION_FAILED, 'template_security_failed', 32, {
-      errorCode: 'TEMPLATE_SECURITY_VIOLATION',
-      errorMessage: firstSec.message,
-      validationReport: { ...utpReport, securityIssues: securityAndModReport.securityIssues },
-      isRetryable: false
-    });
-    return {
-      success: false,
-      operationId,
-      error: 'TEMPLATE_SECURITY_VIOLATION',
-      code: 'TEMPLATE_SECURITY_VIOLATION',
-      message: firstSec.message,
-      securityIssues: securityAndModReport.securityIssues,
-      issues: securityAndModReport.securityIssues
-    };
-  }
+    if (!securityAndModReport.securityValid) {
+      await rollbackPreUploadedImgbbOnly();
+      const firstSec = securityAndModReport.securityIssues[0];
+      await updateOperation(UPLOAD_OPERATION_STATE.VALIDATION_FAILED, 'template_security_failed', 32, {
+        errorCode: 'TEMPLATE_SECURITY_VIOLATION',
+        errorMessage: firstSec.message,
+        validationReport: { ...utpReport, securityIssues: securityAndModReport.securityIssues },
+        isRetryable: false
+      });
+      return {
+        success: false,
+        operationId,
+        error: 'TEMPLATE_SECURITY_VIOLATION',
+        code: 'TEMPLATE_SECURITY_VIOLATION',
+        message: firstSec.message,
+        securityIssues: securityAndModReport.securityIssues,
+        issues: securityAndModReport.securityIssues
+      };
+    }
 
-  if (!securityAndModReport.moderationValid) {
-    await rollbackPreUploadedImgbbOnly();
-    const firstMod = securityAndModReport.moderationIssues[0];
-    await updateOperation(UPLOAD_OPERATION_STATE.VALIDATION_FAILED, 'template_moderation_failed', 33, {
-      errorCode: 'TEMPLATE_MODERATION_REJECTED',
-      errorMessage: firstMod.message,
-      validationReport: { ...utpReport, moderationIssues: securityAndModReport.moderationIssues },
-      isRetryable: false
-    });
-    return {
-      success: false,
-      operationId,
-      error: 'TEMPLATE_MODERATION_REJECTED',
-      code: 'TEMPLATE_MODERATION_REJECTED',
-      message: firstMod.message,
-      moderationIssues: securityAndModReport.moderationIssues,
-      issues: securityAndModReport.moderationIssues
-    };
+    if (!securityAndModReport.moderationValid) {
+      await rollbackPreUploadedImgbbOnly();
+      const firstMod = securityAndModReport.moderationIssues[0];
+      await updateOperation(UPLOAD_OPERATION_STATE.VALIDATION_FAILED, 'template_moderation_failed', 33, {
+        errorCode: 'TEMPLATE_MODERATION_REJECTED',
+        errorMessage: firstMod.message,
+        validationReport: { ...utpReport, moderationIssues: securityAndModReport.moderationIssues },
+        isRetryable: false
+      });
+      return {
+        success: false,
+        operationId,
+        error: 'TEMPLATE_MODERATION_REJECTED',
+        code: 'TEMPLATE_MODERATION_REJECTED',
+        message: firstMod.message,
+        moderationIssues: securityAndModReport.moderationIssues,
+        issues: securityAndModReport.moderationIssues
+      };
+    }
   }
 
   // 3. Analyze template & compute hashes

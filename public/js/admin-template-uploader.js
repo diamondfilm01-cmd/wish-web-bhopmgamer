@@ -2316,7 +2316,8 @@ async function deployUploadedTemplate(publishImmediately = true) {
       relationships: getSelectedEnabledVariantSlugs(uploadUtpConfigState),
       publishImmediately: shouldPublish,
       autoPublish: shouldPublish,
-      isPublished: shouldPublish
+      isPublished: shouldPublish,
+      trustedAdminUpload: true
     };
     if (resolvedZipBase64) {
       payload.zipBase64 = resolvedZipBase64;

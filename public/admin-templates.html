@@ -467,7 +467,7 @@
             </div>
           </div>
           <div id="sandbox-iframe-wrapper" class="w-full h-72 sm:h-96 rounded-xl border border-slate-200 overflow-hidden bg-black relative shadow-inner transition-all">
-            <iframe id="upload-preview-iframe" class="w-full h-full border-0" sandbox="allow-scripts allow-same-origin"></iframe>
+            <iframe id="upload-preview-iframe" class="w-full h-full border-0" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox"></iframe>
           </div>
         </div>
 
@@ -662,10 +662,10 @@
 <span class="material-symbols-outlined text-[16px]">expand_more</span>
 </button>
 <div class="hidden absolute right-0 mt-2 w-48 bg-surface-container-highest rounded-xl shadow-sm p-space-xs z-30 flex flex-col gap-0.5" id="bulk-dropdown">
-<button onclick="window.open('/api/templates?includeDrafts=true')" class="flex items-center gap-space-xs px-space-sm py-2 text-left rounded-lg text-on-surface hover:bg-surface-container font-body-sm text-body-sm transition-colors cursor-pointer">
+<a href="/api/templates?includeDrafts=true" target="_blank" rel="noopener noreferrer" class="flex items-center gap-space-xs px-space-sm py-2 text-left rounded-lg text-on-surface hover:bg-surface-container font-body-sm text-body-sm transition-colors cursor-pointer">
 <span class="material-symbols-outlined text-[16px] text-primary">download</span>
                   Export Manifest (JSON)
-                </button>
+                </a>
 </div>
 </div>
 <!-- Grid / List Switcher -->
@@ -1278,7 +1278,7 @@
       </button>
     </div>
     <div class="flex-1 bg-black relative">
-      <iframe id="resolver-preview-iframe" class="w-full h-full border-0" sandbox="allow-scripts allow-same-origin"></iframe>
+      <iframe id="resolver-preview-iframe" class="w-full h-full border-0" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox"></iframe>
     </div>
   </div>
 </div>

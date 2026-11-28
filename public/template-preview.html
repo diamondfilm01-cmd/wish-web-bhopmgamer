@@ -758,7 +758,7 @@
         const [allData, singleData] = await Promise.all([
           fetch('/api/templates').then(r => r.ok ? r.json() : null).catch(() => null),
           templateId
-            ? fetch(`/api/templates/${encodeURIComponent(templateId)}${qsStr}`).then(r => r.ok ? r.json() : null).catch(() => null)
+            ? fetch(`/api/templates/${encodeURIComponent(templateId)}${qsStr}`).then(r => r.json().catch(() => null)).catch(() => null)
             : Promise.resolve(null)
         ]);
 
@@ -772,6 +772,10 @@
           if (t && t.id) window._wmLoadedTemplatesMap[t.id] = t;
           if (t && t.slug) window._wmLoadedTemplatesMap[t.slug] = t;
         });
+
+        const serverVariantUnavailable = Boolean(
+          singleData && (singleData.code === 'VARIANT_UNAVAILABLE' || (singleData.error && singleData.error.code === 'VARIANT_UNAVAILABLE'))
+        );
 
         let current = (singleData && singleData.success && singleData.template) ? singleData.template : null;
         if (!current && templateId) {
@@ -793,9 +797,21 @@
           const avail = window.WishMagicVariantFlow.getAvailablePublishedVariants(activeTemplate);
           const explicitRelOrVar = relParam || variantParam || window.WishMagicVariantFlow.getActiveRelationFilter();
           if (explicitRelOrVar) {
-            const matched =
+            const exactMatch =
               (relParam && window.WishMagicVariantFlow.resolveVariantForRelation(activeTemplate, relParam)) ||
               (variantParam && window.WishMagicVariantFlow.resolveVariantForRelation(activeTemplate, variantParam)) ||
+              (!relParam && !variantParam && window.WishMagicVariantFlow.resolveVariantForRelation(activeTemplate, explicitRelOrVar)) ||
+              null;
+            if ((serverVariantUnavailable || !exactMatch) && (relParam || variantParam)) {
+              if (loadingEl) loadingEl.classList.add('hidden');
+              if (typeof window.WishMagicVariantFlow.showUnavailableVariantNotice === 'function') {
+                window.WishMagicVariantFlow.showUnavailableVariantNotice(activeTemplate, relParam || variantParam);
+              }
+              applySelectedVariantOnPreviewPage(avail.find(v => v.isDefault) || avail[0] || null);
+              return;
+            }
+            const matched =
+              exactMatch ||
               (activeTemplate.selectedVariant && window.WishMagicVariantFlow.resolveVariantForRelation(activeTemplate, activeTemplate.selectedVariant.relationshipSlug || activeTemplate.selectedVariant.id)) ||
               avail.find(v => v.isDefault) || avail[0] || null;
             applySelectedVariantOnPreviewPage(matched);

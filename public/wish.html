@@ -179,6 +179,11 @@
         </span>
       </button>
 
+      <button id="btn-floating-story-card" onclick="window.WishViralUI && window.WishViralUI.downloadStoryCard(this)" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-xl border border-white/20 text-white shadow-2xl transition-all hover:scale-105 active:scale-95 cursor-pointer" title="Download WhatsApp Status / Instagram Story Card">
+        <span class="text-xs">📲</span>
+        <span class="text-[11px] font-bold text-white/90 hidden sm:inline">Story Card</span>
+      </button>
+
       <button id="btn-floating-share" onclick="if(window.WishShareSystem && window.currentRawWish){WishShareSystem.openShareModal(window.currentRawWish,{template:window.currentTemplate});}else if(window.WishShareService && window.currentRawWish){WishShareService.openShareModal(window.currentRawWish);}" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-xl border border-white/20 text-white shadow-2xl transition-all hover:scale-105 active:scale-95 cursor-pointer" title="Share Celebration Experience">
         <span class="material-symbols-outlined text-[15px] text-pink-300">share</span>
         <span class="text-[11px] font-bold text-white/90 hidden sm:inline">Share</span>
@@ -189,6 +194,12 @@
     <main id="wish-story-flow" class="relative z-10 w-full flex-1 flex flex-col items-center">
       <!-- Dynamic Sections (Hero, Message, Gallery, Memories, Voice, Countdown, Finale) will be injected here in EXACT order -->
     </main>
+
+    <!-- Part 56: Interactive Wax-Sealed Digital Gift / Shagun Envelope -->
+    <section id="wish-gift-envelope-container" class="hidden relative z-20 w-full max-w-xl mx-auto px-4 pt-4 pb-2"></section>
+
+    <!-- Part 56: Group Wish / Friends Signing Board Wall -->
+    <section id="wish-group-board-container" class="hidden relative z-20 w-full max-w-3xl mx-auto px-4 pt-4 pb-2"></section>
 
     <!-- Inline Recipient Reaction & Thank-You Bar -->
     <section id="wm-inline-reaction-bar" class="hidden relative z-20 w-full max-w-xl mx-auto px-4 pt-4 pb-2">

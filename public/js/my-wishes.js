@@ -18,10 +18,10 @@
           <span class="material-symbols-outlined text-[13px]">bedtime</span>
           <span>EXPIRED</span>
         </span>
-      `;const tierBadgeHTML=isVip?'<span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40 backdrop-blur-md">\u{1F451} VIP PASS</span>':'<span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/20 backdrop-blur-md">FREE TIER</span>',relationshipBadgeHTML=relInfo?`
+      `;const tierBadgeHTML=isVip?'<span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40 backdrop-blur-md">\u{1F451} VIP PASS</span>':'<span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/20 backdrop-blur-md">FREE TIER</span>',safeRecipient=escapeCardText(recipient),safeSender=escapeCardText(sender),safeTemplateName=escapeCardText(templateName),safeFormattedDate=escapeCardText(formattedDate),safeCoverPhoto=escapeCardText(coverPhoto),safeWishId=escapeCardText(w.id),safeRelLabel=relInfo?escapeCardText(relInfo.label):"",relationshipBadgeHTML=relInfo?`
         <div class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${relInfo.bgClass}">
-          <span class="material-symbols-outlined text-[12px] font-fill">${relInfo.icon}</span>
-          <span>${relInfo.label}</span>
+          <span class="material-symbols-outlined text-[12px] font-fill">${escapeCardText(relInfo.icon)}</span>
+          <span>${safeRelLabel}</span>
         </div>
       `:"";let actionButtonsHTML="";if(isDraft)actionButtonsHTML=`
         <div class="grid grid-cols-2 gap-2 pt-3 border-t border-purple-200/50 dark:border-purple-800/40">
@@ -122,10 +122,10 @@
           </div>
         </div>
       `}return`
-      <div class="glass-card rounded-3xl overflow-hidden border ${isDraft?"border-amber-500/40":isActive?"border-emerald-500/50":"border-purple-200/70 dark:border-purple-800/60"} shadow-lg hover:shadow-2xl hover:border-pink-500/50 transition-all duration-300 flex flex-col group relative" data-wish-id="${w.id}">
+      <div class="glass-card rounded-3xl overflow-hidden border ${isDraft?"border-amber-500/40":isActive?"border-emerald-500/50":"border-purple-200/70 dark:border-purple-800/60"} shadow-lg hover:shadow-2xl hover:border-pink-500/50 transition-all duration-300 flex flex-col group relative" data-wish-id="${safeWishId}">
         <!-- Top Cover Thumbnail Banner -->
         <div class="relative h-44 w-full overflow-hidden bg-purple-950/20">
-          <img src="${coverPhoto}" alt="${recipient}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" decoding="async" onerror="this.src='https://images.unsplash.com/photo-1513151233558-d860c5398176?w=600&auto=format&fit=crop&q=80'"/>
+          <img src="${safeCoverPhoto}" alt="${safeRecipient}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" decoding="async" onerror="this.src='https://images.unsplash.com/photo-1513151233558-d860c5398176?w=600&auto=format&fit=crop&q=80'"/>
           <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent"></div>
 
           <!-- Top-Left Badges: Status + Tier -->
@@ -135,7 +135,7 @@
           </div>
 
           <!-- Top-Right Favorite Button -->
-          <button onclick="toggleFavorite('${w.id}', event)" class="absolute top-3 right-3 p-2 rounded-full bg-black/40 backdrop-blur-md border border-white/20 text-white hover:scale-110 active:scale-95 transition z-10 cursor-pointer" title="${isFav?"Remove from favorites":"Add to favorites"}">
+          <button onclick="toggleFavorite('${safeWishId}', event)" class="absolute top-3 right-3 p-2 rounded-full bg-black/40 backdrop-blur-md border border-white/20 text-white hover:scale-110 active:scale-95 transition z-10 cursor-pointer" title="${isFav?"Remove from favorites":"Add to favorites"}">
             <span class="material-symbols-outlined text-[18px] ${isFav?"text-pink-500 font-fill":"text-white"}">
               ${isFav?"favorite":"favorite_border"}
             </span>
@@ -148,7 +148,7 @@
                 ${relationshipBadgeHTML}
               </div>
               <h3 class="font-display font-extrabold text-lg sm:text-xl text-white truncate max-w-[200px] sm:max-w-[240px] drop-shadow-md">
-                \u2728 For ${recipient}
+                \u2728 For ${safeRecipient}
               </h3>
             </div>
             ${isDraft?"":`
@@ -165,8 +165,8 @@
           <div class="flex flex-col gap-2">
             <!-- Sender & Template Meta -->
             <div class="flex items-center justify-between text-xs text-purple-800 dark:text-purple-300 font-semibold">
-              <span class="truncate">From: <strong class="text-purple-950 dark:text-purple-100">${sender}</strong></span>
-              <span class="text-[11px] px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-900/40 text-purple-900 dark:text-purple-300 truncate max-w-[120px]">${templateName}</span>
+              <span class="truncate">From: <strong class="text-purple-950 dark:text-purple-100">${safeSender}</strong></span>
+              <span class="text-[11px] px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-900/40 text-purple-900 dark:text-purple-300 truncate max-w-[120px]">${safeTemplateName}</span>
             </div>
 
             <!-- Special Date Box -->
@@ -175,11 +175,11 @@
                 <span class="material-symbols-outlined text-pink-500 text-[18px]">event</span>
                 <div>
                   <div class="text-[10px] font-bold text-purple-700 dark:text-purple-400 uppercase tracking-wider">Special Date</div>
-                  <div class="font-extrabold text-purple-950 dark:text-white">${formattedDate}</div>
+                  <div class="font-extrabold text-purple-950 dark:text-white">${safeFormattedDate}</div>
                 </div>
               </div>
               <div class="text-[10px] text-right text-purple-600 dark:text-purple-400">
-                Updated ${relativeTime}
+                Updated ${escapeCardText(relativeTime)}
               </div>
             </div>
           </div>
@@ -201,7 +201,7 @@
             Delete ${isDraft?"Draft":"Keepsake"}?
           </h3>
           <p class="text-xs text-purple-700 dark:text-purple-300 mt-1">
-            Are you sure you want to permanently remove the celebration for <strong class="text-purple-950 dark:text-white">${recipient}</strong>? This cannot be undone.
+            Are you sure you want to permanently remove the celebration for <strong class="text-purple-950 dark:text-white">${escapeCardText(recipient)}</strong>? This cannot be undone.
           </p>
         </div>
 
@@ -209,7 +209,7 @@
           <button onclick="document.getElementById('dashboard-delete-modal').classList.add('hidden')" class="py-2.5 px-4 rounded-xl glass-pill text-purple-900 dark:text-purple-200 font-bold text-xs hover:border-purple-400 transition cursor-pointer">
             Cancel
           </button>
-          <button onclick="confirmDeleteWish('${wish.id}')" class="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md shadow-rose-600/25 transition cursor-pointer">
+          <button onclick="confirmDeleteWish('${escapeCardText(wish.id)}')" class="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md shadow-rose-600/25 transition cursor-pointer">
             Yes, Delete
           </button>
         </div>
@@ -220,10 +220,10 @@
           <div class="flex items-center gap-2.5">
             <span class="w-3 h-3 rounded-full bg-pink-500 animate-pulse"></span>
             <span class="font-display font-bold text-sm text-purple-950 dark:text-white">Creator Live Preview</span>
-            <span class="text-xs text-purple-600 dark:text-purple-400">(${wish.recipientName||"Celebration"})</span>
+            <span class="text-xs text-purple-600 dark:text-purple-400">(${escapeCardText(wish.recipientName||"Celebration")})</span>
           </div>
           <div class="flex items-center gap-2">
-            <a href="${previewSrc}" target="_blank" class="px-3 py-1.5 rounded-xl glass-pill text-xs font-bold text-purple-900 dark:text-purple-200 hover:border-purple-400 flex items-center gap-1 transition">
+            <a href="${escapeCardText(previewSrc)}" target="_blank" class="px-3 py-1.5 rounded-xl glass-pill text-xs font-bold text-purple-900 dark:text-purple-200 hover:border-purple-400 flex items-center gap-1 transition">
               <span class="material-symbols-outlined text-[14px]">open_in_new</span>
               <span>Full Screen</span>
             </a>
@@ -233,7 +233,7 @@
           </div>
         </div>
         <div class="flex-1 w-full bg-black">
-          <iframe src="${previewSrc}" class="w-full h-full border-none" title="Wish Preview"></iframe>
+          <iframe src="${escapeCardText(previewSrc)}" class="w-full h-full border-none" title="Wish Preview"></iframe>
         </div>
       </div>
     `,modal.classList.remove("hidden")},window2.openShareModal=function(wishId){const wish=allWishes.find(w=>w.id===wishId);if(!wish)return;if(wish.isDraft||wish.lifecycleStatus==="draft"){showDashboardToast("Draft must be published before sharing a public link.");return}if(selectedWishForAction=wish,window2.WishShareSystem){window2.WishShareSystem.openShareModal(wish);return}const recipient=wish.recipientName||wish.customData?.recipient_name||"Special Person",fullLink=typeof window2.getPublicWishUrl=="function"?window2.getPublicWishUrl(wish):`${window2.location.origin}/wish/${wish.slug||wish.id}`,whatsappText=encodeURIComponent(`\u2728 Hey ${recipient}! I crafted an immersive personalized celebration website for you. Open your surprise here: ${fullLink}`);let modal=document.getElementById("dashboard-share-modal");modal||(modal=document.createElement("div"),modal.id="dashboard-share-modal",modal.className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xl flex items-center justify-center p-4 transition-all duration-300",document.body.appendChild(modal)),modal.innerHTML=`
@@ -248,7 +248,7 @@
           </div>
           <div>
             <h3 class="font-display text-xl font-extrabold text-purple-950 dark:text-white">Share Celebration Link</h3>
-            <p class="text-xs text-purple-700 dark:text-purple-300">Personalized for <strong class="text-pink-500">${recipient}</strong></p>
+            <p class="text-xs text-purple-700 dark:text-purple-300">Personalized for <strong class="text-pink-500">${escapeCardText(recipient)}</strong></p>
           </div>
         </div>
 
@@ -256,7 +256,7 @@
         <div class="flex flex-col gap-1.5">
           <label class="text-xs font-bold text-purple-900 dark:text-purple-200">Public Keepsake Link</label>
           <div class="flex items-center justify-between gap-2 p-1.5 pl-3.5 rounded-2xl bg-purple-100 dark:bg-purple-900/50 border border-purple-300 dark:border-purple-700">
-            <input id="share-link-input-modal" type="text" readonly value="${fullLink}" class="w-full bg-transparent text-xs font-mono text-purple-950 dark:text-purple-200 focus:outline-none select-all truncate"/>
+            <input id="share-link-input-modal" type="text" readonly value="${escapeCardText(fullLink)}" class="w-full bg-transparent text-xs font-mono text-purple-950 dark:text-purple-200 focus:outline-none select-all truncate"/>
             <button onclick="copyShareModalLink()" id="btn-copy-share-modal" class="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold shadow flex items-center gap-1 flex-shrink-0 transition cursor-pointer">
               <span class="material-symbols-outlined text-[15px]">content_copy</span>
               <span id="btn-copy-share-text">Copy</span>
@@ -317,10 +317,16 @@ function buildEngagementAnalyticsHTML(w){
          <span class="text-[10px] text-slate-500">0 views</span>
        </div>`;
 
-  const lockBadges=(isPin||unlockFuture)?`
+  const groupEnabled=Boolean(w.groupWishEnabled||w.group_wish_enabled||w.customData?.groupWishEnabled);
+  const groupSigCount=Number(w.groupSignatureCount||0);
+  const giftEnabled=Boolean((w.giftEnvelope&&w.giftEnvelope.enabled)||(w.customData?.giftEnvelope&&w.customData.giftEnvelope.enabled));
+
+  const lockBadges=(isPin||unlockFuture||groupEnabled||giftEnabled)?`
     <div class="flex flex-wrap gap-1.5">
       ${isPin?`<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 border border-purple-200 text-[10px] font-extrabold text-purple-800">🔐 PIN Lock</span>`:""}
       ${unlockFuture?`<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 border border-indigo-200 text-[10px] font-extrabold text-indigo-800">⏳ Unlocks ${escapeCardText(formatOpenedTimestamp(unlockAt))}</span>`:""}
+      ${groupEnabled?`<button type="button" onclick="copyGroupInviteLink('${w.id}', this)" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 text-[10px] font-extrabold text-emerald-800 cursor-pointer transition" title="Copy Friend Invite Link for Group Wish Board">👥 Invite Friends${groupSigCount>0?` (${groupSigCount} signed)`:""}</button>`:""}
+      ${giftEnabled?`<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10px] font-extrabold text-amber-800">🎁 Gift Envelope</span>`:""}
     </div>`:"";
 
   const rxSnippet=(latestRx&&latestRx.replyMessage)?`
@@ -335,9 +341,14 @@ function buildEngagementAnalyticsHTML(w){
       ${rxSnippet}
       <div class="flex items-center justify-between gap-2 pt-0.5">
         <div class="flex items-center gap-1 flex-wrap">${emojiPills||`<span class="text-[10px] text-purple-500 font-semibold">No reactions yet</span>`}</div>
-        <button type="button" onclick="openWishInsightsModal('${w.id}')" class="px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 font-extrabold text-[10px] flex items-center gap-1 transition cursor-pointer flex-shrink-0">
-          <span>💌 Insights${rxCount>0?` (${rxCount})`:""}</span>
-        </button>
+        <div class="flex items-center gap-1.5 flex-shrink-0">
+          <button type="button" onclick="downloadMyWishStoryCard('${w.id}', this)" class="px-2 py-1 rounded-lg bg-pink-100 hover:bg-pink-200 text-pink-900 font-extrabold text-[10px] flex items-center gap-1 transition cursor-pointer" title="Download 9:16 WhatsApp Status / IG Story Card">
+            <span>📲 Story</span>
+          </button>
+          <button type="button" onclick="openWishInsightsModal('${w.id}')" class="px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 font-extrabold text-[10px] flex items-center gap-1 transition cursor-pointer">
+            <span>💌 Insights${rxCount>0?` (${rxCount})`:""}</span>
+          </button>
+        </div>
       </div>
     </div>
   `;
@@ -512,6 +523,50 @@ window2.refreshMyWishesLive=async function(showToast=!1){
     showToast&&showDashboardToast("Live opens & recipient replies synced! ✨");
   }finally{
     setTimeout(()=>icon&&icon.classList.remove("animate-spin"),350);
+  }
+};
+
+window2.downloadMyWishStoryCard=async function(wishId,btnEl){
+  const wish=allWishes.find(w=>w.id===wishId);
+  if(!wish)return;
+  if(!window2.WishStoryCard){
+    showDashboardToast("Story card engine is loading, please try again.");
+    return;
+  }
+  const orig=btnEl?btnEl.innerHTML:"";
+  if(btnEl){btnEl.disabled=!0;btnEl.innerHTML="<span>⏳</span>";}
+  try{
+    await window2.WishStoryCard.downloadStoryCard(wish);
+    showDashboardToast("9:16 Story Card downloaded! Ready for WhatsApp Status & IG Story 📲");
+  }catch(_){
+    showDashboardToast("Could not generate story card right now.");
+  }finally{
+    if(btnEl){btnEl.disabled=!1;btnEl.innerHTML=orig;}
+  }
+};
+
+window2.copyGroupInviteLink=async function(wishId,btnEl){
+  const wish=allWishes.find(w=>w.id===wishId);
+  if(!wish)return;
+  const slug=wish.slug||wish.id;
+  const tok=wish.groupInviteToken||wish.customData?.groupInviteToken||"friends";
+  const url=`${window2.location.origin}/w/${encodeURIComponent(slug)}?invite=${encodeURIComponent(tok)}`;
+  try{
+    if(navigator.clipboard&&window2.isSecureContext){
+      await navigator.clipboard.writeText(url);
+    }else{
+      const ta=document.createElement("textarea");
+      ta.value=url;ta.style.position="fixed";ta.style.opacity="0";
+      document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove();
+    }
+    if(btnEl){
+      const prev=btnEl.textContent;
+      btnEl.textContent="✅ Invite Copied!";
+      setTimeout(()=>{btnEl.textContent=prev;},2000);
+    }
+    showDashboardToast("Friend Invite Link copied! Share with friends so they can sign the board 👥");
+  }catch(_){
+    showDashboardToast("Could not copy invite link.");
   }
 };
 })(window);

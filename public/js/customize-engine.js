@@ -391,6 +391,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           };
           populateFormValuesFromState();
           if (typeof window.__syncPrivacyLockUiFromData === "function") window.__syncPrivacyLockUiFromData(editWish);
+          if (typeof window.__syncViralAddonsUiFromData === "function") window.__syncViralAddonsUiFromData(editWish);
           syncDataToIframe();
           showToast(`Editing wish for ${currentCustomData.recipient_name || "Recipient"} \u270F\uFE0F`);
         }
@@ -429,6 +430,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           };
           populateFormValuesFromState();
           if (typeof window.__syncPrivacyLockUiFromData === "function") window.__syncPrivacyLockUiFromData(targetDraft);
+          if (typeof window.__syncViralAddonsUiFromData === "function") window.__syncViralAddonsUiFromData(targetDraft);
           syncDataToIframe();
           showToast(`Restored draft for ${currentCustomData.recipient_name || "Recipient"} \u{1F4DD}`);
         }
@@ -2109,7 +2111,17 @@ async function processMultiplePhotoFiles(files) {
     }
     try {
       const maxDim = (typeof selectedHdPhotosAddon !== "undefined" && selectedHdPhotosAddon) || (typeof selectedRandomHdPhotos !== "undefined" && selectedRandomHdPhotos) ? 2400 : 1600;
-      const optimized = await window.WishMediaSystem.ImageProcessor.processImageFile(file, maxDim, 0.8);
+      let fileToProcess = file;
+      if (window.WishImageOptimizer && typeof window.WishImageOptimizer.compressFileToWebP === "function") {
+        const webpRes = await window.WishImageOptimizer.compressFileToWebP(file, { maxDimension: maxDim, quality: 0.82 });
+        if (webpRes && webpRes.file) {
+          fileToProcess = webpRes.file;
+          if (webpRes.compressed && webpRes.savedPercent >= 10) {
+            window._lastWebpSavingsSummary = webpRes.summary;
+          }
+        }
+      }
+      const optimized = await window.WishMediaSystem.ImageProcessor.processImageFile(fileToProcess, maxDim, 0.8);
       const photoId = "photo_" + Date.now().toString(36) + "_" + Math.random().toString(36).substr(2, 4);
       const isFirst = media.photos.length === 0;
       const newPhoto = {
@@ -2136,7 +2148,9 @@ async function processMultiplePhotoFiles(files) {
     updateMediaCapabilitiesUI();
     triggerAutosave();
     syncDataToIframe();
-    showToast(`\u{1F4F8} Added ${added} photo memory${added > 1 ? "ies" : ""}!`);
+    const webpNote = window._lastWebpSavingsSummary ? ` (⚡ ${window._lastWebpSavingsSummary})` : "";
+    window._lastWebpSavingsSummary = "";
+    showToast(`\u{1F4F8} Added ${added} photo memory${added > 1 ? "ies" : ""}!${webpNote}`);
   }
 }
 function showPhotoError(msg) {
@@ -2168,7 +2182,12 @@ window.handleReplacePhotoFile = async function(input) {
   replacePhotoTargetId = null;
   try {
     const maxDim = (typeof selectedHdPhotosAddon !== "undefined" && selectedHdPhotosAddon) || (typeof selectedRandomHdPhotos !== "undefined" && selectedRandomHdPhotos) ? 2400 : 1600;
-    const optimized = await window.WishMediaSystem.ImageProcessor.processImageFile(file, maxDim, 0.8);
+    let fileToProcess = file;
+    if (window.WishImageOptimizer && typeof window.WishImageOptimizer.compressFileToWebP === "function") {
+      const webpRes = await window.WishImageOptimizer.compressFileToWebP(file, { maxDimension: maxDim, quality: 0.82 });
+      if (webpRes && webpRes.file) fileToProcess = webpRes.file;
+    }
+    const optimized = await window.WishMediaSystem.ImageProcessor.processImageFile(fileToProcess, maxDim, 0.8);
     const media = currentCustomData.media;
     const idx = media.photos.findIndex((p) => p.id === targetId);
     if (idx !== -1) {
@@ -4643,7 +4662,7 @@ function loadTemplateInSandbox() {
         Retry Preview
       </button>
     </div>
-    <iframe id="live-custom-iframe" src="${templateEntryUrl}" class="w-full h-full border-0 rounded-2xl flex-grow bg-white" title="Live Template Sandbox" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+    <iframe id="live-custom-iframe" src="${templateEntryUrl}" class="w-full h-full border-0 rounded-2xl flex-grow bg-white" title="Live Template Sandbox" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox"></iframe>
   `;
   const iframe = document.getElementById("live-custom-iframe");
   const loadingOverlay = document.getElementById("sandbox-loading-overlay");
@@ -5223,6 +5242,7 @@ window.saveDraftLocally = async function(isManualSave = false) {
               recipientName: currentCustomData.recipient_name || "Special Person",
               eventDate: currentCustomData.event_date || (/* @__PURE__ */ new Date()).toISOString().split("T")[0],
               privacyLock: typeof window.__buildPrivacyLockPayload === "function" ? window.__buildPrivacyLockPayload({ forDraftAutosave: true }) : undefined,
+              ...(typeof window.__buildViralAddonsPayload === "function" ? window.__buildViralAddonsPayload() : {}),
               customData: currentCustomData
             })
           });
@@ -5255,6 +5275,7 @@ window.saveDraftLocally = async function(isManualSave = false) {
               status: "draft",
               isDraft: true,
               privacyLock: typeof window.__buildPrivacyLockPayload === "function" ? window.__buildPrivacyLockPayload({ forDraftAutosave: true }) : undefined,
+              ...(typeof window.__buildViralAddonsPayload === "function" ? window.__buildViralAddonsPayload() : {}),
               customData: {
                 ...currentCustomData,
                 isDraft: true
@@ -5640,9 +5661,13 @@ async function executeWishCreation(extraPayload = {}) {
       showToast("⚠️ " + privacyLockValidation.message);
       return null;
     }
+    const viralAddonsPayload = typeof window.__buildViralAddonsPayload === "function"
+      ? window.__buildViralAddonsPayload()
+      : {};
     const payload = {
       templateId: activeTemplate.id,
       ...(privacyLockValidation.payload ? { privacyLock: privacyLockValidation.payload } : {}),
+      ...viralAddonsPayload,
       ...activeFestivalCampaignId ? { campaignId: activeFestivalCampaignId, festivalCampaignId: activeFestivalCampaignId } : {},
       templateVersionId: resolvedVersionId,
       linkType,
@@ -5809,13 +5834,22 @@ async function executeWishCreation(extraPayload = {}) {
         });
       }
       if (window.WishShareSystem) {
-        WishShareSystem.openShareModal(data.wish || {
+        const shareWishObj = data.wish ? {
+          ...data.wish,
+          groupWishEnabled: Boolean(data.wish.groupWishEnabled || data.groupWishEnabled || currentCustomData.groupWishEnabled),
+          groupInviteToken: data.wish.groupInviteToken || data.groupInviteToken || currentCustomData.groupInviteToken || "",
+          giftEnvelope: data.wish.giftEnvelope || data.giftEnvelope || currentCustomData.giftEnvelope
+        } : {
           id: data.wishId,
           slug: wishSlug,
           recipientName: currentCustomData.recipient_name,
           buyerName: currentCustomData.sender_name,
+          groupWishEnabled: Boolean(data.groupWishEnabled || currentCustomData.groupWishEnabled),
+          groupInviteToken: data.groupInviteToken || currentCustomData.groupInviteToken || "",
+          giftEnvelope: data.giftEnvelope || currentCustomData.giftEnvelope,
           customData: currentCustomData
-        }, { template: activeTemplate });
+        };
+        WishShareSystem.openShareModal(shareWishObj, { template: activeTemplate });
       } else {
         showGeneratedLinkModal(data.wishId, fullLink, data.wish);
       }
@@ -6974,3 +7008,169 @@ window.showFestivalCampaignExpiredNotice = function(message, details = {}) {
     }
   }, 600);
 })();
+
+// =============================================================================
+// PART 56: READY-MADE WISH/SHAYARI PICKER, GROUP WISH BOARD & GIFT ENVELOPE
+// =============================================================================
+(function initPart56ViralCustomizerAddons() {
+  function syncGiftTypeVisibility() {
+    const typeSel = document.getElementById("gift-envelope-type");
+    const type = typeSel ? typeSel.value : "voucher";
+    const voucherWrap = document.getElementById("gift-field-voucher-wrap");
+    const linkWrap = document.getElementById("gift-field-link-wrap");
+    const upiWrap = document.getElementById("gift-field-upi-wrap");
+    if (voucherWrap) voucherWrap.classList.toggle("hidden", type !== "voucher");
+    if (linkWrap) linkWrap.classList.toggle("hidden", type !== "link");
+    if (upiWrap) upiWrap.classList.toggle("hidden", type !== "shagun");
+  }
+
+  function readGiftEnvelopeFromDom() {
+    const enabled = Boolean(document.getElementById("gift-envelope-toggle")?.checked);
+    const type = document.getElementById("gift-envelope-type")?.value || "voucher";
+    const title = (document.getElementById("gift-envelope-title")?.value || "").trim();
+    const brand = (document.getElementById("gift-envelope-brand")?.value || "").trim();
+    const code = (document.getElementById("gift-envelope-code")?.value || "").trim();
+    const url = (document.getElementById("gift-envelope-url")?.value || "").trim();
+    const amount = (document.getElementById("gift-envelope-amount")?.value || "").trim();
+    const upiId = (document.getElementById("gift-envelope-upi")?.value || "").trim();
+    const note = (document.getElementById("gift-envelope-note")?.value || "").trim();
+    return {
+      enabled,
+      type,
+      title: title || "A Special Gift For You 🎁",
+      brand,
+      code,
+      url,
+      amount,
+      upiId,
+      note
+    };
+  }
+
+  window.handleGroupWishToggle = function(checked) {
+    if (!currentCustomData || typeof currentCustomData !== "object") return;
+    currentCustomData.groupWishEnabled = Boolean(checked);
+    const note = document.getElementById("group-wish-enabled-note");
+    if (note) note.classList.toggle("hidden", !checked);
+    if (typeof triggerAutosave === "function") triggerAutosave();
+  };
+
+  window.handleGiftEnvelopeToggle = function(checked) {
+    if (!currentCustomData || typeof currentCustomData !== "object") return;
+    const wrap = document.getElementById("gift-envelope-fields-wrap");
+    if (wrap) wrap.classList.toggle("hidden", !checked);
+    syncGiftTypeVisibility();
+    currentCustomData.giftEnvelope = readGiftEnvelopeFromDom();
+    if (typeof triggerAutosave === "function") triggerAutosave();
+  };
+
+  window.handleGiftEnvelopeFieldChange = function() {
+    if (!currentCustomData || typeof currentCustomData !== "object") return;
+    syncGiftTypeVisibility();
+    currentCustomData.giftEnvelope = readGiftEnvelopeFromDom();
+    if (typeof triggerAutosave === "function") triggerAutosave();
+  };
+
+  window.__buildViralAddonsPayload = function() {
+    const groupWishEnabled = Boolean(
+      document.getElementById("group-wish-toggle")?.checked ||
+      (currentCustomData && currentCustomData.groupWishEnabled)
+    );
+    const giftEnvelope = document.getElementById("gift-envelope-toggle")
+      ? readGiftEnvelopeFromDom()
+      : (currentCustomData && currentCustomData.giftEnvelope) || { enabled: false };
+    if (currentCustomData && typeof currentCustomData === "object") {
+      currentCustomData.groupWishEnabled = groupWishEnabled;
+      currentCustomData.giftEnvelope = giftEnvelope;
+    }
+    return { groupWishEnabled, giftEnvelope };
+  };
+
+  window.__syncViralAddonsUiFromData = function(source) {
+    if (!source || typeof source !== "object") return;
+    const cd = source.customData || source;
+    const groupEnabled = Boolean(source.groupWishEnabled || source.group_wish_enabled || cd.groupWishEnabled);
+    const grpChk = document.getElementById("group-wish-toggle");
+    const grpNote = document.getElementById("group-wish-enabled-note");
+    if (grpChk) grpChk.checked = groupEnabled;
+    if (grpNote) grpNote.classList.toggle("hidden", !groupEnabled);
+
+    const ge = source.giftEnvelope || cd.giftEnvelope || {};
+    const geEnabled = Boolean(ge && ge.enabled);
+    const geChk = document.getElementById("gift-envelope-toggle");
+    const geWrap = document.getElementById("gift-envelope-fields-wrap");
+    if (geChk) geChk.checked = geEnabled;
+    if (geWrap) geWrap.classList.toggle("hidden", !geEnabled);
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = String(val); };
+    if (ge.type) setVal("gift-envelope-type", ge.type);
+    if (ge.title) setVal("gift-envelope-title", ge.title);
+    if (ge.brand) setVal("gift-envelope-brand", ge.brand);
+    if (ge.voucherCode || ge.code) setVal("gift-envelope-code", ge.voucherCode || ge.code);
+    if (ge.giftUrl || ge.url) setVal("gift-envelope-url", ge.giftUrl || ge.url);
+    if (ge.amountLabel || ge.amount) setVal("gift-envelope-amount", ge.amountLabel || ge.amount);
+    if (ge.upiId) setVal("gift-envelope-upi", ge.upiId);
+    if (ge.note) setVal("gift-envelope-note", ge.note);
+    syncGiftTypeVisibility();
+  };
+
+  window.openWishMessagePickerForInput = function(targetInputId) {
+    if (!window.WishMessageLibrary || typeof window.WishMessageLibrary.openPickerModal !== "function") {
+      if (typeof showToast === "function") showToast("Wish library is loading, please tap again.");
+      return;
+    }
+    const recipient = (currentCustomData && (currentCustomData.recipient_name || currentCustomData.recipientName)) || document.getElementById("input-recipient-name")?.value || "";
+    const rawCat = String((typeof activeTemplate !== "undefined" && activeTemplate && activeTemplate.category) || (currentCustomData && currentCustomData.occasion) || "all").toLowerCase();
+    let defaultOcc = "all";
+    if (rawCat.includes("birth")) defaultOcc = "birthday";
+    else if (rawCat.includes("anniv")) defaultOcc = "anniversary";
+    else if (rawCat.includes("love") || rawCat.includes("valen") || rawCat.includes("propos")) defaultOcc = "love";
+    else if (rawCat.includes("friend")) defaultOcc = "friendship";
+    else if (rawCat.includes("fest") || rawCat.includes("diwali") || rawCat.includes("holi") || rawCat.includes("eid") || rawCat.includes("new year")) defaultOcc = "festival";
+
+    window.WishMessageLibrary.openPickerModal({
+      recipientName: recipient,
+      occasion: defaultOcc,
+      targetInputId,
+      onSelect: (text) => {
+        const el = document.getElementById(targetInputId);
+        if (el) {
+          el.value = text;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        if (targetInputId === "input-message" && typeof handleMessageInput === "function") {
+          handleMessageInput(text);
+        }
+        if (typeof showToast === "function") showToast("✨ Wish inserted! Feel free to tweak it.");
+      }
+    });
+  };
+
+  // Also inject a sleek "✨ Pick Wish" button on dynamic template message textareas
+  function enhanceDynamicTextareas() {
+    const container = document.getElementById("template-dynamic-fields-container");
+    if (!container) return;
+    container.querySelectorAll("textarea[id]").forEach((ta) => {
+      if (ta.dataset.wmPickerAttached === "1") return;
+      ta.dataset.wmPickerAttached = "1";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-purple-100 hover:bg-pink-100 border border-pink-300/60 text-[11px] font-extrabold text-purple-900 transition cursor-pointer";
+      btn.innerHTML = "<span>✨</span><span>Pick Ready Wish / Shayari</span>";
+      btn.addEventListener("click", () => window.openWishMessagePickerForInput(ta.id));
+      ta.insertAdjacentElement("afterend", btn);
+    });
+  }
+
+  setTimeout(() => {
+    if (currentCustomData && (currentCustomData.groupWishEnabled || currentCustomData.giftEnvelope)) {
+      window.__syncViralAddonsUiFromData(currentCustomData);
+    }
+    enhanceDynamicTextareas();
+    const dynCont = document.getElementById("template-dynamic-fields-container");
+    if (dynCont && typeof MutationObserver !== "undefined") {
+      new MutationObserver(() => enhanceDynamicTextareas()).observe(dynCont, { childList: true, subtree: true });
+    }
+  }, 650);
+})();
+

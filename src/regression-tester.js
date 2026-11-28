@@ -6,7 +6,6 @@
  */
 
 import { evaluateTemplateCompatibility } from './template-compatibility-engine.js';
-import { verifyVersionIntegrity } from './template-version-engine.js';
 import { B2StorageProvider } from './storage-provider.js';
 
 export const TEST_STATUS = {

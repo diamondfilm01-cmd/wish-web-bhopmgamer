@@ -9,7 +9,6 @@
  */
 
 import crypto from 'node:crypto';
-import { createAuditLogEntry, isAuthoritativeAdmin } from './admin-operations-engine.js';
 
 // ============================================================================
 // 1. ENUMS & CONSTANTS

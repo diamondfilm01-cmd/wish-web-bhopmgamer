@@ -20,7 +20,6 @@ import {
   normalizeRelationshipIdentifier
 } from './template-protocol-schema.js';
 import {
-  ALLOWED_REACTION_EMOJIS,
   isSocialCrawlerUserAgent,
   processWishPrivacyLock,
   stripSecretPinFromCustomData,
@@ -32,6 +31,13 @@ import {
   validateReactionPayload,
   summarizeWishReactions
 } from './wish-engagement-engine.js';
+import {
+  generateGroupInviteToken,
+  validateGroupSignaturePayload,
+  normalizeGroupSignatureRecord,
+  validateAndNormalizeGiftEnvelope,
+  buildPublicCacheControl
+} from './wish-viral-engine.js';
 import {
   DEFAULT_FESTIVAL_TIMEZONE,
   DEFAULT_DAYS_BEFORE_FESTIVAL,
@@ -940,11 +946,11 @@ function applySecurityHeaders(response, request, env) {
 
   const csp = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://fonts.googleapis.com https://www.gstatic.com https://apis.google.com",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com",
-    "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:",
-    "img-src 'self' data: blob: https: https://images.unsplash.com https://api.dicebear.com https://media.wishmagic.live https://*.googleusercontent.com",
-    "media-src 'self' data: blob: https: https://media.wishmagic.live",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https: data: blob:",
+    "style-src 'self' 'unsafe-inline' https: data: blob:",
+    "font-src 'self' https: data:",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' data: blob: https: http:",
     "connect-src 'self' https://* http://localhost:* ws://localhost:*",
     "frame-src 'self' blob: data: https://*.firebaseapp.com https://accounts.google.com",
     "object-src 'none'",
@@ -1605,6 +1611,9 @@ async function verifyAndEnsureAuthSchema(db) {
           { name: 'lock_pin_salt', def: "TEXT DEFAULT ''" },
           { name: 'lock_pin_hint', def: "TEXT DEFAULT ''" },
           { name: 'unlock_at', def: "TEXT DEFAULT ''" },
+          { name: 'group_wish_enabled', def: 'INTEGER DEFAULT 0' },
+          { name: 'group_invite_token', def: "TEXT DEFAULT ''" },
+          { name: 'gift_envelope_json', def: "TEXT DEFAULT '{}'" },
           { name: 'buyer_name', def: 'TEXT' },
           { name: 'buyer_contact', def: 'TEXT' },
           { name: 'recipient_name', def: 'TEXT' },
@@ -1632,6 +1641,24 @@ async function verifyAndEnsureAuthSchema(db) {
         )
       `).run().catch(() => {});
       await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wish_reactions_wish_id ON wish_reactions(wish_id)`).run().catch(() => {});
+
+      // 5c. Group Wish Signing Board Table (Part 56)
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS wish_group_signatures (
+          id TEXT PRIMARY KEY,
+          wish_id TEXT NOT NULL,
+          signer_name TEXT NOT NULL,
+          signer_relation TEXT DEFAULT '',
+          message TEXT NOT NULL,
+          emoji TEXT NOT NULL DEFAULT '🎉',
+          photo_url TEXT DEFAULT '',
+          card_color TEXT DEFAULT 'rose',
+          status TEXT NOT NULL DEFAULT 'approved',
+          ip_hash TEXT DEFAULT '',
+          created_at TEXT NOT NULL
+        )
+      `).run().catch(() => {});
+      await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wish_group_signatures_wish_id ON wish_group_signatures(wish_id)`).run().catch(() => {});
 
       // 6. Templates Table
       if (!tableNames.has('templates')) {
@@ -4829,7 +4856,7 @@ async function reconcileUploadedTemplatesInD1(env, { allowB2Scan = true, force =
   } catch (_) {}
 }
 
-function computeLifecycle(wish) {
+function computeLifecycle(wish, referenceNowMs) {
   if (!wish) return 'active';
   if (wish.status === 'expired' || wish.status === 'deleted') return 'expired';
   const customData = wish.customData || wish.custom_data || {};
@@ -4850,7 +4877,7 @@ function computeLifecycle(wish) {
   const startOfDayUtcMs = Date.UTC(year, month - 1, day - 2, 0, 0, 0, 0) - IST_OFFSET_MS;
   const endOfDayUtcMs = Date.UTC(year, month - 1, day + 3, 0, 0, 0, 0) - IST_OFFSET_MS - 1;
 
-  const nowMs = Date.now();
+  const nowMs = (typeof referenceNowMs === 'number' && Number.isFinite(referenceNowMs)) ? referenceNowMs : Date.now();
 
   const isFestivalCampaignWish = Boolean(
     wish.festivalCampaignId ||
@@ -8132,7 +8159,7 @@ export default {
               recipientName: r.recipient_name,
               eventDate: r.event_date,
               expiryDate: r.expiry_date,
-              lifecycleStatus: computeLifecycle({ eventDate: r.event_date, customData: cd, status: r.status }),
+              lifecycleStatus: computeLifecycle({ eventDate: r.event_date, customData: cd, status: r.status }, resolveAuthoritativeServerNowMs(request, env)),
               status: r.status || 'published',
               views: r.views || 0,
               firstViewedAt: r.first_viewed_at || null,
@@ -8150,6 +8177,9 @@ export default {
               reactionCount: reactionSummary.totalReactions,
               emojiCounts: reactionSummary.emojiCounts,
               latestReactions: reactionSummary.latestReactions,
+              groupWishEnabled: Boolean(r.group_wish_enabled || cd.groupWishEnabled),
+              groupInviteToken: r.group_invite_token || cd.groupInviteToken || '',
+              giftEnvelope: validateAndNormalizeGiftEnvelope(r.gift_envelope_json || cd.giftEnvelope),
               customData: cd,
               payment: pm,
               createdAt: r.created_at,
@@ -8640,7 +8670,7 @@ export default {
           const isPrivate = Boolean(customData.isPrivate || customData.unlisted || body.isPrivate);
           const isDraft = Boolean(customData.isDraft || body.isDraft || body.status === 'draft');
           const status = isDraft ? 'draft' : 'published';
-          const lifecycleStatus = isDraft ? 'draft' : computeLifecycle({ eventDate: cleanDate, customData, status });
+          const lifecycleStatus = isDraft ? 'draft' : computeLifecycle({ eventDate: cleanDate, customData, status }, resolveAuthoritativeServerNowMs(request, env));
 
           const newWish = {
             id: wishId,
@@ -8691,6 +8721,17 @@ export default {
             );
           }
           const sanitizedCustomDataForSave = stripSecretPinFromCustomData(customData, lockResult.publicLockMeta);
+          const groupWishEnabled = Boolean(body.groupWishEnabled || sanitizedCustomDataForSave.groupWishEnabled);
+          const groupInviteToken = groupWishEnabled
+            ? (String(body.groupInviteToken || sanitizedCustomDataForSave.groupInviteToken || '').trim() || generateGroupInviteToken())
+            : '';
+          const giftEnvelope = validateAndNormalizeGiftEnvelope(body.giftEnvelope || sanitizedCustomDataForSave.giftEnvelope);
+          sanitizedCustomDataForSave.groupWishEnabled = groupWishEnabled;
+          sanitizedCustomDataForSave.groupInviteToken = groupInviteToken;
+          sanitizedCustomDataForSave.giftEnvelope = giftEnvelope;
+          newWish.groupWishEnabled = groupWishEnabled;
+          newWish.groupInviteToken = groupInviteToken;
+          newWish.giftEnvelope = giftEnvelope;
 
           const wishValues = {
             id: newWish.id,
@@ -8714,6 +8755,9 @@ export default {
             lock_pin_salt: lockResult.lockPinSalt,
             lock_pin_hint: lockResult.lockPinHint,
             unlock_at: lockResult.unlockAt,
+            group_wish_enabled: groupWishEnabled ? 1 : 0,
+            group_invite_token: groupInviteToken,
+            gift_envelope_json: JSON.stringify(giftEnvelope),
             custom_data: JSON.stringify(sanitizedCustomDataForSave),
             published_config_snapshot_json: JSON.stringify(publishedConfigSnapshot),
             payment: verifiedPaymentMeta,
@@ -8756,7 +8800,7 @@ export default {
             inserted = true;
             try {
               await env.DB.prepare(
-                'UPDATE wishes SET published_config_snapshot_json = ?, festival_campaign_id = ?, lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?'
+                'UPDATE wishes SET published_config_snapshot_json = ?, festival_campaign_id = ?, lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ?, group_wish_enabled = ?, group_invite_token = ?, gift_envelope_json = ? WHERE id = ?'
               ).bind(
                 JSON.stringify(publishedConfigSnapshot),
                 (festivalEligibility && festivalEligibility.campaignId) ? festivalEligibility.campaignId : null,
@@ -8764,6 +8808,9 @@ export default {
                 lockResult.lockPinSalt,
                 lockResult.lockPinHint,
                 lockResult.unlockAt,
+                groupWishEnabled ? 1 : 0,
+                groupInviteToken,
+                JSON.stringify(giftEnvelope),
                 newWish.id
               ).run();
             } catch (_) {
@@ -8775,6 +8822,10 @@ export default {
                 await env.DB.prepare('UPDATE wishes SET lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?')
                   .bind(lockResult.lockPinHash, lockResult.lockPinSalt, lockResult.lockPinHint, lockResult.unlockAt, newWish.id).run();
               } catch (_3) {}
+              try {
+                await env.DB.prepare('UPDATE wishes SET group_wish_enabled = ?, group_invite_token = ?, gift_envelope_json = ? WHERE id = ?')
+                  .bind(groupWishEnabled ? 1 : 0, groupInviteToken, JSON.stringify(giftEnvelope), newWish.id).run();
+              } catch (_4) {}
             }
           } catch (firstInsertErr) {
             console.warn('[Primary Wish Insert Notice, running adaptive recovery]', firstInsertErr);
@@ -9306,7 +9357,7 @@ export default {
           recipientName: wish.recipient_name,
           eventDate: wish.event_date,
           expiryDate: wish.expiry_date,
-          lifecycleStatus: computeLifecycle({ eventDate: wish.event_date, customData, status: wish.status }),
+          lifecycleStatus: computeLifecycle({ eventDate: wish.event_date, customData, status: wish.status }, resolveAuthoritativeServerNowMs(request, env)),
           status: wish.status || 'published',
           views: wish.views || 0,
           customData,
@@ -9488,7 +9539,27 @@ export default {
             request, env
           );
         }
-        const safePutCustomData = stripSecretPinFromCustomData(customData, putLockResult.publicLockMeta);
+        const putGroupWishEnabled = body.groupWishEnabled !== undefined
+          ? Boolean(body.groupWishEnabled)
+          : (customData.groupWishEnabled !== undefined
+            ? Boolean(customData.groupWishEnabled)
+            : Boolean(existing.group_wish_enabled));
+        const putGroupInviteToken = putGroupWishEnabled
+          ? (existing.group_invite_token || customData.groupInviteToken || generateGroupInviteToken())
+          : (existing.group_invite_token || '');
+        const putGiftEnvelope = validateAndNormalizeGiftEnvelope(
+          body.giftEnvelope !== undefined
+            ? body.giftEnvelope
+            : (customData.giftEnvelope !== undefined
+              ? customData.giftEnvelope
+              : existing.gift_envelope_json)
+        );
+        const safePutCustomData = stripSecretPinFromCustomData({
+          ...customData,
+          groupWishEnabled: putGroupWishEnabled,
+          ...(putGroupInviteToken ? { groupInviteToken: putGroupInviteToken } : {}),
+          giftEnvelope: putGiftEnvelope
+        }, putLockResult.publicLockMeta);
 
         try {
           await env.DB.prepare(
@@ -9502,9 +9573,15 @@ export default {
         }
         try {
           await env.DB.prepare(
-            'UPDATE wishes SET lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?'
-          ).bind(putLockResult.lockPinHash, putLockResult.lockPinSalt, putLockResult.lockPinHint, putLockResult.unlockAt, existing.id).run();
-        } catch (_) {}
+            'UPDATE wishes SET lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ?, group_wish_enabled = ?, group_invite_token = ?, gift_envelope_json = ? WHERE id = ?'
+          ).bind(putLockResult.lockPinHash, putLockResult.lockPinSalt, putLockResult.lockPinHint, putLockResult.unlockAt, putGroupWishEnabled ? 1 : 0, putGroupInviteToken, JSON.stringify(putGiftEnvelope), existing.id).run();
+        } catch (_) {
+          try {
+            await env.DB.prepare(
+              'UPDATE wishes SET lock_pin_hash = ?, lock_pin_salt = ?, lock_pin_hint = ?, unlock_at = ? WHERE id = ?'
+            ).bind(putLockResult.lockPinHash, putLockResult.lockPinSalt, putLockResult.lockPinHint, putLockResult.unlockAt, existing.id).run();
+          } catch (_2) {}
+        }
 
         response = jsonSuccess({
           updated: true,
@@ -9513,6 +9590,9 @@ export default {
           status: nextStatus,
           lockVersion: nextLockVersion,
           privacyLock: putLockResult.publicLockMeta,
+          groupWishEnabled: putGroupWishEnabled,
+          groupInviteToken: putGroupInviteToken,
+          giftEnvelope: putGiftEnvelope,
           updatedAt: nowIso
         }, 200, {}, requestId);
       }
@@ -9673,7 +9753,7 @@ export default {
           customData = sanitizeCustomerWishDataAgainstConfig(customData, effectiveWishConfig);
           delete customData._publishedConfigSnapshot;
         }
-        const lifecycleStatus = computeLifecycle({ eventDate, customData, status: wish.status });
+        const lifecycleStatus = computeLifecycle({ eventDate, customData, status: wish.status }, resolveAuthoritativeServerNowMs(request, env));
         response = jsonSuccess({
           unlocked: true,
           unlockToken,
@@ -9814,6 +9894,122 @@ export default {
         }, 200, {}, requestId);
       }
 
+      // --- Part 56: Group Wish Signing Board (List / Add / Remove Signatures) ---
+      else if (pathname.match(/^\/api\/wishes\/([^\/]+)\/group-signatures$/) && (method === 'GET' || method === 'POST')) {
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonError('DATABASE_UNAVAILABLE', 'Database service unavailable.', 503), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const targetId = sanitizeString(decodeURIComponent(pathname.match(/^\/api\/wishes\/([^\/]+)\/group-signatures$/)[1]).trim(), 120);
+        const wish = await env.DB.prepare(
+          'SELECT id, slug, user_id, recipient_name, status, custom_data, group_wish_enabled, group_invite_token FROM wishes WHERE slug = ? OR id = ? LIMIT 1'
+        ).bind(targetId, targetId).first();
+        if (!wish || wish.status === 'draft' || wish.status === 'unpublished') {
+          return applySecurityHeaders(jsonError('NOT_FOUND', 'Celebration wish not found', 404), request, env);
+        }
+        let cd = {};
+        try { cd = typeof wish.custom_data === 'string' ? JSON.parse(wish.custom_data) : (wish.custom_data || {}); } catch (_) {}
+        const groupWishEnabled = Boolean(wish.group_wish_enabled || cd.groupWishEnabled);
+
+        if (method === 'GET') {
+          const rows = await env.DB.prepare(
+            "SELECT id, wish_id, signer_name, signer_relation, message, emoji, photo_url, card_color, status, created_at FROM wish_group_signatures WHERE wish_id = ? AND status = 'approved' ORDER BY created_at DESC LIMIT 150"
+          ).bind(wish.id).all().catch(() => ({ results: [] }));
+          const signatures = (rows.results || []).map(normalizeGroupSignatureRecord);
+          const inviteQuery = (url.searchParams.get('invite') || '').trim();
+          const storedToken = wish.group_invite_token || cd.groupInviteToken || '';
+          response = jsonSuccess({
+            wishId: wish.id,
+            slug: wish.slug,
+            recipientName: wish.recipient_name || cd.recipient_name || 'Someone Special',
+            groupWishEnabled,
+            canSign: groupWishEnabled,
+            hasValidInvite: Boolean(inviteQuery && storedToken && inviteQuery === storedToken),
+            count: signatures.length,
+            signatures
+          }, 200, {}, requestId);
+        } else {
+          if (!groupWishEnabled) {
+            return applySecurityHeaders(jsonError('GROUP_WISH_DISABLED', 'Group signing is not enabled for this wish.', 403), request, env);
+          }
+          const body = await request.json().catch(() => ({}));
+          const check = validateGroupSignaturePayload(body);
+          if (!check.valid) {
+            return applySecurityHeaders(jsonError('INVALID_SIGNATURE', check.error, 400), request, env);
+          }
+          const nowIso = new Date().toISOString();
+          const clientIp = (request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'anon').split(',')[0].trim();
+          const ipHash = await hashClientIp(clientIp);
+          const sigId = `gsig_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+          await env.DB.prepare(
+            `INSERT INTO wish_group_signatures (id, wish_id, signer_name, signer_relation, message, emoji, photo_url, card_color, status, ip_hash, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?)`
+          ).bind(
+            sigId,
+            wish.id,
+            check.data.signerName,
+            check.data.signerRelation,
+            check.data.message,
+            check.data.emoji,
+            check.data.photoUrl,
+            check.data.cardColor,
+            ipHash,
+            nowIso
+          ).run();
+
+          if (wish.user_id) {
+            const recip = wish.recipient_name || cd.recipient_name || 'your loved one';
+            await createInAppNotification(env.DB, {
+              userId: wish.user_id,
+              type: 'group_signature',
+              title: `${check.data.emoji} ${check.data.signerName} signed ${recip}'s Group Wish!`,
+              message: `"${check.data.message.slice(0, 120)}"`,
+              actionUrl: `/w/${wish.slug || wish.id}`,
+              icon: 'groups',
+              severity: 'success'
+            }).catch(() => {});
+          }
+          const cntRow = await env.DB.prepare(
+            "SELECT COUNT(*) as c FROM wish_group_signatures WHERE wish_id = ? AND status = 'approved'"
+          ).bind(wish.id).first().catch(() => ({ c: 1 }));
+          response = jsonSuccess({
+            signature: normalizeGroupSignatureRecord({
+              id: sigId,
+              wish_id: wish.id,
+              signer_name: check.data.signerName,
+              signer_relation: check.data.signerRelation,
+              message: check.data.message,
+              emoji: check.data.emoji,
+              photo_url: check.data.photoUrl,
+              card_color: check.data.cardColor,
+              status: 'approved',
+              created_at: nowIso
+            }),
+            count: Number(cntRow?.c || 1)
+          }, 201, {}, requestId);
+        }
+      }
+
+      else if (pathname.match(/^\/api\/wishes\/([^\/]+)\/group-signatures\/([^\/]+)$/) && method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return applySecurityHeaders(jsonError('AUTH_REQUIRED', 'Authentication required', 401), request, env);
+        if (!env.DB || typeof env.DB.prepare !== 'function') {
+          return applySecurityHeaders(jsonError('DATABASE_UNAVAILABLE', 'Database service unavailable.', 503), request, env);
+        }
+        await ensureCoreSchema(env.DB);
+        const m = pathname.match(/^\/api\/wishes\/([^\/]+)\/group-signatures\/([^\/]+)$/);
+        const targetId = sanitizeString(decodeURIComponent(m[1]).trim(), 120);
+        const sigId = sanitizeString(decodeURIComponent(m[2]).trim(), 120);
+        const wish = await env.DB.prepare('SELECT id, user_id FROM wishes WHERE slug = ? OR id = ? LIMIT 1').bind(targetId, targetId).first();
+        if (!wish) return applySecurityHeaders(jsonError('NOT_FOUND', 'Wish not found', 404), request, env);
+        const isAdmin = await verifyAdminRole(user, env);
+        if (wish.user_id && wish.user_id !== user.id && !isAdmin) {
+          return applySecurityHeaders(jsonError('FORBIDDEN', 'Only the wish creator or admin can remove signatures.', 403), request, env);
+        }
+        await env.DB.prepare("UPDATE wish_group_signatures SET status = 'hidden' WHERE id = ? AND wish_id = ?").bind(sigId, wish.id).run();
+        response = jsonSuccess({ removedId: sigId }, 200, {}, requestId);
+      }
+
       // --- Public Recipient View Duration Beacon (Creator View Analytics) ---
       else if (pathname.match(/^\/api\/public\/wishes\/([^\/]+)\/engagement$/) && method === 'POST') {
         if (!env.DB || typeof env.DB.prepare !== 'function') {
@@ -9888,12 +10084,12 @@ export default {
         const recipientName = customData.recipient_name || customData.recipientName || wish.recipient_name || 'Someone Special';
         const buyerName = customData.sender_name || customData.senderName || wish.buyer_name || 'A Loved One';
 
-        const lifecycleStatus = computeLifecycle({ eventDate, customData, status: wish.status });
+        const nowMs = resolveAuthoritativeServerNowMs(request, env);
+        const nowIso = new Date(nowMs).toISOString();
+        const lifecycleStatus = computeLifecycle({ eventDate, customData, status: wish.status }, nowMs);
         const user = await getAuthenticatedUser(request, env);
         const isAdmin = await verifyAdminRole(user, env);
         const isOwner = Boolean(user && (user.id === wish.user_id || isAdmin));
-        const nowMs = resolveAuthoritativeServerNowMs(request, env);
-        const nowIso = new Date(nowMs).toISOString();
         const isCreatorPreviewReq = url.searchParams.get('creatorPreview') === '1' || url.searchParams.get('preview') === 'true';
         const ua = request.headers.get('user-agent') || '';
         const isBot = isSocialCrawlerUserAgent(ua);
@@ -10018,6 +10214,13 @@ export default {
             templateSnapshot.actionsMap = effectiveWishConfig.actionsMap || {};
           }
 
+          const pubGroupWishEnabled = Boolean(wish.group_wish_enabled || customData.groupWishEnabled);
+          const pubGiftEnvelope = validateAndNormalizeGiftEnvelope(wish.gift_envelope_json || customData.giftEnvelope);
+          const pubGroupInviteToken = (isOwner && pubGroupWishEnabled) ? (wish.group_invite_token || customData.groupInviteToken || '') : '';
+          if (customData && !isOwner) {
+            delete customData.groupInviteToken;
+          }
+
           const safePublicWish = {
             effectiveConfig: {
               visibilityMap: effectiveWishConfig?.visibilityMap || {},
@@ -10052,6 +10255,9 @@ export default {
             isOwner,
             locked: false,
             ownerBypassAvailable: Boolean(lockState.ownerBypassAvailable),
+            groupWishEnabled: pubGroupWishEnabled,
+            ...(pubGroupInviteToken ? { groupInviteToken: pubGroupInviteToken } : {}),
+            giftEnvelope: pubGiftEnvelope,
             customData
           };
 
@@ -10373,7 +10579,10 @@ export default {
           );
         }
 
-        response = jsonSuccess({ templates, total: templates.length, activeFestivalCampaigns }, 200, {
+        const isPublicCatalogCacheable = url.searchParams.get('includeDrafts') !== 'true' && url.searchParams.get('includeDrafts') !== '1';
+        response = jsonSuccess({ templates, total: templates.length, activeFestivalCampaigns }, 200, isPublicCatalogCacheable ? {
+          'Cache-Control': buildPublicCacheControl({ maxAge: 60, sMaxAge: 300, staleWhileRevalidate: 600 })
+        } : {
           'Cache-Control': 'no-cache, no-store, must-revalidate',
           'Pragma': 'no-cache',
           'Expires': '0'
@@ -11338,7 +11547,8 @@ export default {
             updatePackageMode,
             idempotencyKey,
             adminUser: user,
-            zipLimits
+            zipLimits,
+            trustedAdminUpload: url.searchParams.get('strictSecurity') !== 'true'
           });
 
           await recordAdminAuditLog(env, {
@@ -11955,6 +12165,7 @@ export default {
             storageProvider: injectedStorageProvider,
             imgbbProvider: env.IMGBB_PROVIDER || null,
             publishImmediately: Boolean(templateMeta.publishImmediately),
+            trustedAdminUpload: templateMeta.strictSecurity !== true,
             authorId: user.id || 'admin',
             idempotencyKey
           });
@@ -25143,9 +25354,9 @@ export default {
           });
           if (env.DB && typeof env.DB.prepare === 'function') {
             await env.DB.prepare(`
-              INSERT INTO in_app_notifications (id, user_id, type, title, message, action_url, is_read, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            `).bind(notif.id, notif.userId, notif.type, notif.title, notif.message, notif.actionUrl, 0, notif.createdAt).run();
+              INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, NULL, 'support_agent', 'info', ?)
+            `).bind(notif.id, notif.userId, notif.type, notif.title, notif.message, notif.actionUrl, notif.createdAt).run();
           }
         } catch (e) {}
 
@@ -25253,9 +25464,9 @@ export default {
             });
             if (env.DB && typeof env.DB.prepare === 'function') {
               await env.DB.prepare(`
-                INSERT INTO in_app_notifications (id, user_id, type, title, message, action_url, is_read, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-              `).bind(notif.id, notif.userId, notif.type, notif.title, notif.message, notif.actionUrl, 0, notif.createdAt).run();
+                INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, 'support_agent', 'info', ?)
+              `).bind(notif.id, notif.userId, notif.type, notif.title, notif.message, notif.actionUrl, notif.createdAt).run();
             }
           } catch (e) {}
         }
@@ -25619,9 +25830,9 @@ export default {
             });
             if (env.DB && typeof env.DB.prepare === 'function') {
               await env.DB.prepare(`
-                INSERT INTO in_app_notifications (id, user_id, type, title, message, action_url, is_read, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-              `).bind(notif.id, notif.userId, notif.type, notif.title, notif.message, notif.actionUrl, 0, notif.createdAt).run();
+                INSERT INTO notifications (id, user_id, type, title, message, action_url, read_at, icon, severity, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, 'support_agent', 'success', ?)
+              `).bind(notif.id, notif.userId, notif.type, notif.title, notif.message, notif.actionUrl, notif.createdAt).run();
             }
           } catch (e) {}
         }
@@ -25736,7 +25947,7 @@ export default {
             const secCountRow = await env.DB.prepare('SELECT COUNT(*) as count FROM user_security_events WHERE user_id = ?').bind(user.id).first();
             if (secCountRow) securityEventsCount = secCountRow.count || 0;
 
-            notifPrefs = await env.DB.prepare('SELECT * FROM user_notification_preferences WHERE user_id = ? LIMIT 1').bind(user.id).first().catch(() => null);
+            notifPrefs = await env.DB.prepare('SELECT * FROM notification_preferences WHERE user_id = ? LIMIT 1').bind(user.id).first().catch(() => null);
             activeDeletion = await env.DB.prepare("SELECT * FROM account_deletion_requests WHERE user_id = ? AND status IN ('DEACTIVATED', 'PENDING') ORDER BY requested_at DESC LIMIT 1").bind(user.id).first().catch(() => null);
 
             const wRows = await env.DB.prepare('SELECT id, user_id, status, is_draft, event_date, expiry_date FROM wishes WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
@@ -25745,7 +25956,7 @@ export default {
             const oRows = await env.DB.prepare('SELECT id, user_id, status FROM orders WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
             orders = oRows.results || [];
 
-            const fRows = await env.DB.prepare('SELECT id FROM wish_favorites WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
+            const fRows = await env.DB.prepare('SELECT id FROM favorites WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
             favorites = fRows.results || [];
 
             const tRows = await env.DB.prepare('SELECT id FROM support_tickets WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
@@ -26086,17 +26297,15 @@ export default {
           try {
             const wRes = await env.DB.prepare('SELECT * FROM wishes WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
             wishes = wRes.results || [];
+            drafts = wishes.filter(w => Boolean(w.is_draft) || String(w.status || '').toLowerCase() === 'draft');
 
-            const dRes = await env.DB.prepare('SELECT * FROM saved_drafts WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
-            drafts = dRes.results || [];
-
-            const fRes = await env.DB.prepare('SELECT * FROM wish_favorites WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
+            const fRes = await env.DB.prepare('SELECT * FROM favorites WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
             favs = fRes.results || [];
 
             const oRes = await env.DB.prepare('SELECT * FROM orders WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
             orders = oRes.results || [];
 
-            const eRes = await env.DB.prepare('SELECT * FROM user_entitlements WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
+            const eRes = await env.DB.prepare('SELECT * FROM entitlements WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
             entitlements = eRes.results || [];
 
             const tRes = await env.DB.prepare('SELECT * FROM support_tickets WHERE user_id = ?').bind(user.id).all().catch(() => ({ results: [] }));
@@ -26106,7 +26315,7 @@ export default {
             secEvents = sRes.results || [];
 
             privacy = await env.DB.prepare('SELECT * FROM user_privacy_settings WHERE user_id = ? LIMIT 1').bind(user.id).first().catch(() => null);
-            notifPrefs = await env.DB.prepare('SELECT * FROM user_notification_preferences WHERE user_id = ? LIMIT 1').bind(user.id).first().catch(() => null);
+            notifPrefs = await env.DB.prepare('SELECT * FROM notification_preferences WHERE user_id = ? LIMIT 1').bind(user.id).first().catch(() => null);
           } catch (e) {}
         }
 
@@ -29017,7 +29226,7 @@ export default {
           customData = typeof wish.custom_data === 'string' ? JSON.parse(wish.custom_data) : (wish.custom_data || {});
         } catch (_) {}
 
-        const evaluatedLifecycle = computeLifecycle({ eventDate: wish.event_date, customData, status: wish.status });
+        const evaluatedLifecycle = computeLifecycle({ eventDate: wish.event_date, customData, status: wish.status }, resolveAuthoritativeServerNowMs(request, env));
         if (evaluatedLifecycle === 'expired' || wish.status === 'expired' || wish.status === 'deleted') {
           await releaseExpiredWishSlugInDb(env.DB, wish);
           return Response.redirect(new URL('/', request.url).toString(), 302);

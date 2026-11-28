@@ -10,14 +10,11 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import {
-  executeB2TemplateIngestPipeline,
-  validateZipMagicBytes,
-  extractAndVerifyZip
+  executeB2TemplateIngestPipeline
 } from './src/template-ingest-pipeline.js';
 import {
   B2StorageProvider,
   getB2Config,
-  buildTemplateStorageKeys,
   getMimeType,
   AUDIO_LIMITS,
   validateAudioBuffer,
@@ -28,9 +25,7 @@ import {
   ImgBBProvider,
   getImgBBConfig,
   validateImageBuffer,
-  parseImageDimensions,
   resolveSlotImage,
-  checkImageDeletionSafety,
   IMAGE_LIMITS
 } from './src/imgbb-provider.js';
 import {
@@ -38,7 +33,6 @@ import {
 } from './src/template-protocol-schema.js';
 import crypto from 'crypto';
 import {
-  ALLOWED_REACTION_EMOJIS,
   isSocialCrawlerUserAgent,
   verifyWishPasscode,
   createWishUnlockToken,
@@ -51,7 +45,13 @@ import {
   summarizeWishReactions
 } from './src/wish-engagement-engine.js';
 import {
-  validateUtpManifest,
+  generateGroupInviteToken,
+  validateGroupSignaturePayload,
+  normalizeGroupSignatureRecord,
+  validateAndNormalizeGiftEnvelope,
+  buildPublicCacheControl
+} from './src/wish-viral-engine.js';
+import {
   validateAdminTemplateConfiguration
 } from './src/template-protocol-validator.js';
 import {
@@ -61,13 +61,9 @@ import {
   sanitizeCustomerWishDataAgainstConfig,
   extractVisibilityMap,
   extractActionsOverrideMap,
-  buildVariantRecordFromUtpDeclaration,
   filterPublicAvailableVariants,
   mergeTemplateAndVariantFields,
-  cloneVariant,
-  VARIANT_STATUS,
-  STANDARD_IMAGE_SLOTS,
-  STANDARD_MESSAGE_FIELDS
+  cloneVariant
 } from './src/template-variant-engine.js';
 import {
   VERSION_LIFECYCLE_STATUS,
@@ -80,14 +76,7 @@ import {
   isValidVersionLabel
 } from './src/template-version-engine.js';
 import {
-  STORAGE_HEALTH_STATUS,
-  ASSET_TYPES,
   evaluateAssetProtection,
-  verifyB2ObjectHealth,
-  verifyImgBBImageHealth,
-  auditTemplateVersionsIntegrity,
-  auditMusicAssetsIntegrity,
-  auditImageAssetsHealth,
   detectStorageOrphans,
   executeSafeCleanup,
   restoreQuarantinedAsset,
@@ -96,12 +85,8 @@ import {
 import {
   PRIMARY_ADMIN_EMAIL,
   USER_STATUS,
-  WISH_MODERATION_STATUS,
   TICKET_STATUS,
-  TICKET_PRIORITY,
-  ADMIN_PERMISSIONS,
   isAuthoritativeAdmin,
-  hasAdminPermission,
   createAuditLogEntry,
   listUsersEnriched,
   updateUserStatus,
@@ -118,7 +103,6 @@ import {
   resolveModerationReport,
   universalLookup,
   createSupportTicket,
-  updateSupportTicket,
   filterAuditLogs,
   exportAuditLogsCsv
 } from './src/admin-operations-engine.js';
@@ -127,13 +111,10 @@ import {
   NOTIFICATION_TYPES,
   JOB_STATUS,
   ANNOUNCEMENT_STATUS,
-  ANNOUNCEMENT_AUDIENCE,
   DEFAULT_NOTIFICATION_PREFERENCES,
   ERROR_CODES as NOTIF_ERROR_CODES,
   sanitizeNotificationPreferences,
-  evaluateNotificationEligibility,
   createInAppNotification,
-  markNotificationAsRead,
   markAllNotificationsAsRead,
   calculateUnreadCount,
   createDeliveryJob,
@@ -144,21 +125,16 @@ import {
   evaluateScheduledRemindersForWish,
   createAnnouncementDraft,
   publishAnnouncement,
-  resolveEmailProvider,
-  MockEmailProvider
+  resolveEmailProvider
 } from './src/notification-engine.js';
 import {
   ORDER_STATUS,
-  PAYMENT_STATUS,
-  REFUND_STATUS,
-  PRODUCT_TYPES,
   PAYMENT_PROVIDERS,
   ERROR_CODES as COMMERCE_ERROR_CODES,
   RazorpayAdapter,
   resolveAuthoritativeProduct,
   evaluateUserEntitlement,
   parseWishBundleProductId,
-  templateSupportsPhotoUpload,
   createCheckoutSession,
   verifyAndFinalizePayment,
   processRazorpayWebhook,
@@ -166,12 +142,7 @@ import {
   reconcileUnresolvedOrders
 } from './src/commerce-engine.js';
 import {
-  REPORTING_TIMEZONE,
-  ANALYTICS_EVENT_TYPES,
-  DATE_RANGE_PRESETS,
-  ERROR_CODES as BI_ERROR_CODES,
   getDateRangeBounds,
-  calculateComparison,
   calculateExecutiveOverview,
   calculateUserAnalytics,
   calculateWishFunnel,
@@ -181,13 +152,10 @@ import {
   validateAndSanitizeAnalyticsEvent
 } from './src/analytics-bi-engine.js';
 import {
-  TICKET_CATEGORIES,
   DEFAULT_HELP_ARTICLES,
   getHelpCategories,
   listHelpArticles,
   getHelpArticleBySlug,
-  generateTicketNumber,
-  validateTicketInput,
   createSupportTicketRecord,
   addTicketMessage,
   updateTicketStatus as updateTicketStatusP34,
@@ -195,19 +163,11 @@ import {
   sanitizeTicketForUser
 } from './src/support-desk-engine.js';
 import {
-  PRIVACY_VISIBILITY,
   DEFAULT_PRIVACY_SETTINGS,
   SECURITY_EVENT_TYPES,
   EXPORT_STATUS,
   DELETION_STATUS,
-  DELETION_CONFIRMATION_PHRASE,
-  ACCOUNT_LIFECYCLE_STATE,
-  LIFECYCLE_JOB_TYPES,
   LIFECYCLE_JOB_STATUSES,
-  CLEANUP_RESOURCE_TYPES,
-  SUPPORTED_LANGUAGES,
-  SUPPORTED_TIMEZONES,
-  DATA_RETENTION_POLICIES,
   parseUserAgent,
   maskIpAddress,
   validateProfileUpdate,
@@ -216,88 +176,48 @@ import {
   createSecurityEventRecord,
   compileUserDataExport,
   processAccountDeletionRequest,
-  restoreDeactivatedAccount,
   computeAccountOverviewStats,
-  evaluateUserStorageDependencies,
   getAccountDeletionConsequences,
-  createLifecycleJobRecord,
   processLifecycleJobsQueue
 } from './src/account-privacy-engine.js';
 import {
-  QUALIFYING_EVENTS as REF_QUALIFYING_EVENTS,
-  REWARD_TYPES as REF_REWARD_TYPES,
-  LEDGER_STATUS as REF_LEDGER_STATUS,
-  ATTRIBUTION_STATUS as REF_ATTRIBUTION_STATUS,
   DEFAULT_PROGRAM as DEFAULT_REF_PROGRAM,
   maskEmail as maskReferralEmail,
-  maskIp as maskReferralIp,
-  hashSignature as hashReferralSignature,
-  generateReferralCode,
-  validateCustomReferralSlug,
-  calculateRiskScore
+  generateReferralCode
 } from './src/referral-engine.js';
 import {
   POLICY_TYPES,
   POLICY_STATUS,
-  REVIEW_STATUS,
   ACCEPTANCE_METHODS,
-  CONSENT_CATEGORIES,
   POLICY_METADATA,
   COMPLIANCE_CONTACT_INFO,
   computeContentChecksum,
   hashClientIp,
   compareSemver,
-  isValidSemver,
   renderPolicyMarkdown,
   extractTableOfContents,
-  validatePolicyForPublishing,
   createPolicyDraft,
   updatePolicyDraft,
   publishPolicyVersion,
   retirePolicyVersion,
   checkUserReconsentRequirements,
   recordUserAcceptance,
-  normalizeConsentPreferences,
   recordCookieConsent,
   generatePolicyDiff,
   buildDefaultLegalPolicies
 } from './src/legal-compliance-engine.js';
 import {
   MODERATION_STATUS,
-  MODERATION_CATEGORIES,
-  MODERATION_LIMITS,
-  checkModerationUploadRateLimit,
-  moderateTextContent,
   moderateWishPayloadFields,
-  moderateImageAsset,
-  moderateAudioVideoAsset,
-  validateTemplateSecurityAndModeration,
-  sanitizeModerationItemForAdmin
+  moderateImageAsset
 } from './src/content-moderation-engine.js';
-
 import {
   SEARCH_ENTITY_TYPES,
   SORT_OPTIONS,
-  TIER_FILTERS,
-  SUPPORTED_FEATURES,
   DEFAULT_SYNONYMS,
-  normalizeQuery,
-  tokenizeQuery,
-  expandQueryTokens,
-  extractTemplateFeatures,
-  createTemplateSearchDocument,
-  createMusicSearchDocument,
-  createArticleSearchDocument,
-  calculateRelevanceScore,
-  escapeHtml,
-  generateSafeHighlights,
-  filterAndSortTemplates,
-  computeFacets,
   executeGlobalSearch,
   generateSearchSuggestions,
   findRelatedTemplates,
-  findAlternativeSuggestions,
-  hashClientIp as hashSearchClientIp,
   createSearchAnalyticsRecord,
   computeSearchDiagnostics
 } from './src/search-discovery-engine.js';
@@ -337,6 +257,7 @@ const TEMPLATES_FILE = path.join(DATA_DIR, 'templates.json');
 const TEMPLATE_VERSIONS_FILE = path.join(DATA_DIR, 'template_versions.json');
 const WISHES_FILE = path.join(DATA_DIR, 'wishes.json');
 const WISH_REACTIONS_FILE = path.join(DATA_DIR, 'wish_reactions.json');
+const WISH_GROUP_SIGNATURES_FILE = path.join(DATA_DIR, 'wish_group_signatures.json');
 const WISH_UNLOCK_SECRET = process.env.SESSION_SECRET || process.env.ADMIN_SESSION_SECRET || 'wishmagic-unlock-signing-key';
 const MEDIA_FILE = path.join(DATA_DIR, 'media.json');
 const CATEGORIES_FILE = path.join(DATA_DIR, 'categories.json');
@@ -603,11 +524,6 @@ function getReferralFraudLogsList() {
   return [];
 }
 
-function saveReferralFraudLogsList(logs) {
-  try {
-    fs.writeFileSync(REFERRAL_FRAUD_LOGS_FILE, JSON.stringify(logs.slice(0, 5000), null, 2), 'utf8');
-  } catch (e) {}
-}
 
 
 function getUserPrivacySettingsMap() {
@@ -706,11 +622,6 @@ function getAccountCleanupItemsList() {
   return [];
 }
 
-function saveAccountCleanupItemsList(items) {
-  try {
-    fs.writeFileSync(ACCOUNT_CLEANUP_ITEMS_FILE, JSON.stringify(items.slice(0, 2000), null, 2), 'utf8');
-  } catch (e) {}
-}
 
 function getAnalyticsEvents() {
   try {
@@ -1187,9 +1098,6 @@ function getRelationships() {
   }
 }
 
-function saveRelationships(relationships) {
-  fs.writeFileSync(RELATIONSHIPS_FILE, JSON.stringify(relationships, null, 2), 'utf8');
-}
 
 function getMusicLibrary() {
   try {
@@ -1298,9 +1206,6 @@ function getTemplateFields() {
   return [];
 }
 
-function saveTemplateFields(fields) {
-  fs.writeFileSync(TEMPLATE_FIELDS_FILE, JSON.stringify(fields, null, 2), 'utf8');
-}
 
 function getTemplateMusic() {
   try {
@@ -1668,16 +1573,36 @@ function saveWishReactions(reactions) {
   fs.writeFileSync(WISH_REACTIONS_FILE, JSON.stringify(reactions, null, 2), 'utf8');
 }
 
+function getWishGroupSignatures() {
+  try {
+    if (!fs.existsSync(WISH_GROUP_SIGNATURES_FILE)) {
+      fs.writeFileSync(WISH_GROUP_SIGNATURES_FILE, '[]', 'utf8');
+      return [];
+    }
+    const parsed = JSON.parse(fs.readFileSync(WISH_GROUP_SIGNATURES_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveWishGroupSignatures(sigs) {
+  fs.writeFileSync(WISH_GROUP_SIGNATURES_FILE, JSON.stringify(sigs, null, 2), 'utf8');
+}
+
 function stripSensitiveLockFields(w) {
   if (!w || typeof w !== 'object') return w;
   const { lock_pin_hash, lock_pin_salt, lockPinHash, lockPinSalt, ...safe } = w;
   return safe;
 }
 
-function enrichWishWithEngagement(w, allReactions = null) {
+function enrichWishWithEngagement(w, allReactions = null, allSignatures = null) {
   const reactions = allReactions
     ? allReactions.filter(r => r.wish_id === w.id || r.wishId === w.id)
     : getWishReactions().filter(r => r.wish_id === w.id || r.wishId === w.id);
+  const groupSigs = (allSignatures || getWishGroupSignatures()).filter(
+    s => (s.wish_id === w.id || s.wishId === w.id) && (s.status || 'approved') === 'approved'
+  );
   const summary = summarizeWishReactions(reactions);
   const totalSecs = Number(w.total_view_seconds || w.totalViewSeconds || 0);
   const sessions = Number(w.view_sessions || w.viewSessions || 0);
@@ -1686,6 +1611,13 @@ function enrichWishWithEngagement(w, allReactions = null) {
     ? Math.round(totalSecs / sessions)
     : (viewsNum > 0 && totalSecs > 0 ? Math.round(totalSecs / viewsNum) : 0);
   const safe = stripSensitiveLockFields(w);
+  const giftEnvelope = validateAndNormalizeGiftEnvelope(
+    w.giftEnvelope || w.gift_envelope_json || (w.customData && w.customData.giftEnvelope)
+  );
+  const groupWishEnabled = Boolean(
+    w.group_wish_enabled || w.groupWishEnabled || (w.customData && w.customData.groupWishEnabled)
+  );
+  const groupInviteToken = w.group_invite_token || w.groupInviteToken || (w.customData && w.customData.groupInviteToken) || '';
   return {
     ...safe,
     firstViewedAt: w.first_viewed_at || w.firstViewedAt || null,
@@ -1698,7 +1630,11 @@ function enrichWishWithEngagement(w, allReactions = null) {
     unlockAt: w.unlock_at || w.unlockAt || (w.customData && (w.customData.surpriseLock?.unlockAt || w.customData.privacyLock?.unlockAt)) || '',
     reactionCount: summary.totalReactions,
     emojiCounts: summary.emojiCounts,
-    latestReactions: summary.latestReactions
+    latestReactions: summary.latestReactions,
+    groupWishEnabled,
+    groupInviteToken,
+    groupSignatureCount: groupSigs.length,
+    giftEnvelope
   };
 }
 
@@ -4170,6 +4106,124 @@ app.get('/api/wishes/:id/reactions', (req, res) => {
   });
 });
 
+// API: Group Wish Signing Board — List approved signatures for a wish
+app.get('/api/wishes/:id/group-signatures', (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const wishes = getWishes();
+  const wish = wishes.find(w => w.id === targetId || w.slug === targetId || w.id === 'wm_' + targetId);
+  if (!wish) {
+    return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Wish not found' } });
+  }
+  const groupWishEnabled = Boolean(wish.group_wish_enabled || wish.groupWishEnabled || wish.customData?.groupWishEnabled);
+  const list = getWishGroupSignatures()
+    .filter(s => (s.wish_id === wish.id || s.wishId === wish.id) && (s.status || 'approved') === 'approved')
+    .sort((a, b) => new Date(b.created_at || b.createdAt || 0) - new Date(a.created_at || a.createdAt || 0))
+    .map(normalizeGroupSignatureRecord);
+  const inviteQuery = String(req.query.invite || '').trim();
+  const storedToken = wish.group_invite_token || wish.groupInviteToken || wish.customData?.groupInviteToken || '';
+  const hasValidInvite = Boolean(inviteQuery && storedToken && inviteQuery === storedToken);
+  return res.json({
+    success: true,
+    wishId: wish.id,
+    slug: wish.slug,
+    recipientName: wish.recipientName || wish.customData?.recipient_name || 'Someone Special',
+    groupWishEnabled,
+    canSign: groupWishEnabled,
+    hasValidInvite,
+    count: list.length,
+    signatures: list.slice(0, 150)
+  });
+});
+
+// API: Group Wish Signing Board — Friend adds a wish card
+app.post('/api/wishes/:id/group-signatures', async (req, res) => {
+  try {
+    const targetId = String(req.params.id || '').trim();
+    const wishes = getWishes();
+    const wish = wishes.find(w => w.id === targetId || w.slug === targetId || w.id === 'wm_' + targetId);
+    if (!wish || wish.status === 'draft' || wish.status === 'unpublished') {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Wish not found' } });
+    }
+    const groupWishEnabled = Boolean(wish.group_wish_enabled || wish.groupWishEnabled || wish.customData?.groupWishEnabled);
+    if (!groupWishEnabled) {
+      return res.status(403).json({ success: false, error: { code: 'GROUP_WISH_DISABLED', message: 'Group signing is not enabled for this wish.' } });
+    }
+    const check = validateGroupSignaturePayload(req.body || {});
+    if (!check.valid) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_SIGNATURE', message: check.error }, message: check.error });
+    }
+    const nowIso = new Date().toISOString();
+    const ipStr = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'anon').split(',')[0].trim();
+    const ipHash = await hashClientIp(ipStr);
+    const sigRecord = {
+      id: `gsig_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      wish_id: wish.id,
+      wishId: wish.id,
+      signer_name: check.data.signerName,
+      signerName: check.data.signerName,
+      signer_relation: check.data.signerRelation,
+      signerRelation: check.data.signerRelation,
+      message: check.data.message,
+      emoji: check.data.emoji,
+      photo_url: check.data.photoUrl,
+      photoUrl: check.data.photoUrl,
+      card_color: check.data.cardColor,
+      cardColor: check.data.cardColor,
+      status: 'approved',
+      ip_hash: ipHash,
+      created_at: nowIso,
+      createdAt: nowIso
+    };
+    const allSigs = getWishGroupSignatures();
+    allSigs.unshift(sigRecord);
+    saveWishGroupSignatures(allSigs);
+
+    const recipientName = wish.recipientName || wish.customData?.recipient_name || 'your loved one';
+    if (wish.userId) {
+      pushWishInAppNotification({
+        userId: wish.userId,
+        type: 'group_signature',
+        title: `${check.data.emoji} ${check.data.signerName} signed ${recipientName}'s Group Wish!`,
+        message: `"${check.data.message.slice(0, 120)}"`,
+        actionUrl: `/w/${wish.slug || wish.id}`,
+        icon: 'groups',
+        severity: 'success',
+        createdAt: nowIso
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      signature: normalizeGroupSignatureRecord(sigRecord),
+      count: allSigs.filter(s => (s.wish_id === wish.id || s.wishId === wish.id) && (s.status || 'approved') === 'approved').length
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: err.message } });
+  }
+});
+
+// API: Group Wish Signing Board — Creator/Admin removes a signature
+app.delete('/api/wishes/:id/group-signatures/:sigId', (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ success: false, error: { code: 'AUTH_REQUIRED', message: 'Authentication required' } });
+  }
+  const targetId = String(req.params.id || '').trim();
+  const sigId = String(req.params.sigId || '').trim();
+  const wishes = getWishes();
+  const wish = wishes.find(w => w.id === targetId || w.slug === targetId);
+  if (!wish) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Wish not found' } });
+  const isAdmin = Boolean(req.user.role === 'admin' || req.user.isAdmin);
+  if (wish.userId && wish.userId !== req.user.id && !isAdmin) {
+    return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Only the wish creator or admin can remove signatures.' } });
+  }
+  const allSigs = getWishGroupSignatures();
+  const target = allSigs.find(s => s.id === sigId && (s.wish_id === wish.id || s.wishId === wish.id));
+  if (!target) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Signature not found' } });
+  target.status = 'hidden';
+  saveWishGroupSignatures(allSigs);
+  return res.json({ success: true, removedId: sigId });
+});
+
 // API: Public Wish PIN Unlock Verification
 app.post('/api/public/wishes/:slug/unlock', async (req, res) => {
   try {
@@ -4544,12 +4598,22 @@ app.get('/api/public/wishes/:slug', async (req, res) => {
     } : {})
   } : null;
 
+  const pubGroupWishEnabled = Boolean(wish.group_wish_enabled || wish.groupWishEnabled || customData.groupWishEnabled);
+  const pubGiftEnvelope = validateAndNormalizeGiftEnvelope(wish.giftEnvelope || wish.gift_envelope_json || customData.giftEnvelope);
+  const pubGroupInviteToken = (isOwner && pubGroupWishEnabled) ? (wish.group_invite_token || wish.groupInviteToken || customData.groupInviteToken || '') : '';
+  if (customData && !isOwner) {
+    delete customData.groupInviteToken;
+  }
+
   res.json({
     success: true,
     wish: {
       ...stripSensitiveLockFields(wish),
       recipientName,
       buyerName: senderName,
+      groupWishEnabled: pubGroupWishEnabled,
+      ...(pubGroupInviteToken ? { groupInviteToken: pubGroupInviteToken } : {}),
+      giftEnvelope: pubGiftEnvelope,
       customData,
       effectiveConfig: pinnedSnap ? {
         visibilityMap: pinnedSnap.visibilityMap || {},
@@ -4587,11 +4651,15 @@ app.get('/api/admin/diagnostic', (req, res) => {
 
 // API: Get all templates (supports ?includeDrafts=true for admin, ?category=..., ?search=..., ?tier=..., ?featured=...)
 app.get('/api/templates', (req, res) => {
-  res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.set('Pragma', 'no-cache');
-  res.set('Expires', '0');
   const { includeDrafts, category, search, tier, featured } = req.query;
   const isAdminDraftView = includeDrafts === 'true' || includeDrafts === '1';
+  if (isAdminDraftView) {
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+  } else {
+    res.set('Cache-Control', buildPublicCacheControl({ maxAge: 60, sMaxAge: 300, staleWhileRevalidate: 600 }));
+  }
   const rawTemplates = getTemplates();
   const allStoredVariants = getTemplateRelationshipVariants();
   const variantsByTplId = new Map();
@@ -5055,6 +5123,7 @@ app.post('/api/templates/upload', async (req, res) => {
           publishImmediately: Boolean(req.body?.publishImmediately || req.body?.autoPublish || req.body?.isPublished === true)
         },
         publishImmediately: Boolean(req.body?.publishImmediately || req.body?.autoPublish || req.body?.isPublished === true),
+        trustedAdminUpload: req.body?.strictSecurity !== true,
         env: process.env,
         authorId: req.session?.userId || 'admin_system',
         idempotencyKey
@@ -9486,6 +9555,68 @@ app.post('/api/media/:id/default', (req, res) => {
     res.json({ success: true, message: 'Default track updated' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// API: Safe External Image Proxy (local dev parity with Cloudflare Worker /api/media/safe-img)
+app.get('/api/media/safe-img', async (req, res) => {
+  try {
+    const rawTarget = String(req.query.u || req.query.url || '').trim();
+    if (!rawTarget || rawTarget.length > 2048) {
+      return res.status(400).json({ success: false, message: 'Missing image URL' });
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawTarget);
+    } catch (_) {
+      return res.status(400).json({ success: false, message: 'Invalid image URL' });
+    }
+    if (parsed.protocol !== 'https:') {
+      return res.status(400).json({ success: false, message: 'Only HTTPS image URLs are allowed' });
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host === '::1' ||
+      host.startsWith('[')
+    ) {
+      return res.status(403).json({ success: false, message: 'Disallowed image host' });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const upstream = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { Accept: 'image/*,*/*;q=0.8' }
+    }).finally(() => clearTimeout(timer));
+
+    if (!upstream.ok) {
+      return res.status(404).end();
+    }
+    const ct = String(upstream.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/') || ct.includes('svg')) {
+      return res.status(415).end();
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length > 10 * 1024 * 1024) {
+      return res.status(413).end();
+    }
+    res.setHeader('Content-Type', ct.split(';')[0]);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.status(200).send(buf);
+  } catch (_) {
+    return res.status(502).end();
   }
 });
 
@@ -15115,6 +15246,15 @@ app.post('/api/wishes', async (req, res) => {
     customData.template_version_id = templateVersionId;
     customData.isDraft = isDraft;
 
+    const groupWishEnabled = Boolean(req.body.groupWishEnabled || customData.groupWishEnabled);
+    const groupInviteToken = groupWishEnabled
+      ? (String(req.body.groupInviteToken || customData.groupInviteToken || '').trim() || generateGroupInviteToken())
+      : '';
+    const giftEnvelope = validateAndNormalizeGiftEnvelope(req.body.giftEnvelope || customData.giftEnvelope);
+    customData.groupWishEnabled = groupWishEnabled;
+    customData.groupInviteToken = groupInviteToken;
+    customData.giftEnvelope = giftEnvelope;
+
     const newWish = {
       id: wishId,
       slug: generatedSlug,
@@ -15162,6 +15302,12 @@ app.post('/api/wishes', async (req, res) => {
       lock_pin_salt: lockResult.lockPinSalt,
       lock_pin_hint: lockResult.lockPinHint,
       unlock_at: lockResult.unlockAt,
+      group_wish_enabled: groupWishEnabled ? 1 : 0,
+      groupWishEnabled,
+      group_invite_token: groupInviteToken,
+      groupInviteToken,
+      gift_envelope_json: JSON.stringify(giftEnvelope),
+      giftEnvelope,
       first_viewed_at: null,
       last_viewed_at: null,
       total_view_seconds: 0,
@@ -15520,9 +15666,34 @@ app.put('/api/wishes/:id', async (req, res) => {
         });
       }
     }
+    const putGroupWishEnabled = req.body && req.body.groupWishEnabled !== undefined
+      ? Boolean(req.body.groupWishEnabled)
+      : (customData && customData.groupWishEnabled !== undefined
+        ? Boolean(customData.groupWishEnabled)
+        : Boolean(current.group_wish_enabled || current.groupWishEnabled));
+    const putGroupInviteToken = putGroupWishEnabled
+      ? (current.group_invite_token || current.groupInviteToken || (customData && customData.groupInviteToken) || generateGroupInviteToken())
+      : (current.group_invite_token || current.groupInviteToken || '');
+    const putGiftEnvelope = validateAndNormalizeGiftEnvelope(
+      (req.body && req.body.giftEnvelope !== undefined)
+        ? req.body.giftEnvelope
+        : ((customData && customData.giftEnvelope !== undefined)
+          ? customData.giftEnvelope
+          : (current.giftEnvelope || current.gift_envelope_json))
+    );
+
     const mergedCd = customData
       ? stripSecretPinFromCustomData(
-          { ...current.customData, ...customData, slug: targetSlug, customSlug: targetSlug, isDraft: updatedIsDraft },
+          {
+            ...current.customData,
+            ...customData,
+            slug: targetSlug,
+            customSlug: targetSlug,
+            isDraft: updatedIsDraft,
+            groupWishEnabled: putGroupWishEnabled,
+            ...(putGroupInviteToken ? { groupInviteToken: putGroupInviteToken } : {}),
+            giftEnvelope: putGiftEnvelope
+          },
           putLockResult ? putLockResult.publicLockMeta : null
         )
       : (putLockResult ? stripSecretPinFromCustomData(current.customData || {}, putLockResult.publicLockMeta) : current.customData);
@@ -15540,12 +15711,21 @@ app.put('/api/wishes/:id', async (req, res) => {
       lock_pin_salt: putLockResult ? putLockResult.lockPinSalt : (current.lock_pin_salt || ''),
       lock_pin_hint: putLockResult ? putLockResult.lockPinHint : (current.lock_pin_hint || ''),
       unlock_at: putLockResult ? putLockResult.unlockAt : (current.unlock_at || ''),
+      group_wish_enabled: putGroupWishEnabled ? 1 : 0,
+      groupWishEnabled: putGroupWishEnabled,
+      group_invite_token: putGroupInviteToken,
+      groupInviteToken: putGroupInviteToken,
+      gift_envelope_json: JSON.stringify(putGiftEnvelope),
+      giftEnvelope: putGiftEnvelope,
       customData: mergedCd,
       updatedAt: new Date().toISOString()
     };
     saveWishes(wishes);
     res.json({
       success: true,
+      groupWishEnabled: putGroupWishEnabled,
+      groupInviteToken: putGroupInviteToken,
+      giftEnvelope: putGiftEnvelope,
       wishId: wishes[idx].id,
       slug: targetSlug,
       canonicalUrl: `/w/${targetSlug}`,

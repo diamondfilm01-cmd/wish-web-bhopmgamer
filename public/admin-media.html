@@ -610,6 +610,41 @@
     }
   }
 
+  function openUploadTemplateImageModal() {
+    const modal = document.getElementById('upload-media-modal');
+    const typeSelect = document.getElementById('upload-asset-type');
+    const titleInput = document.getElementById('upload-asset-title');
+    if (typeSelect) typeSelect.value = 'image';
+    if (titleInput && !titleInput.value) titleInput.placeholder = 'Template cover or preview image title';
+    if (modal && modal.classList.contains('hidden')) {
+      toggleModal('upload-media-modal');
+    } else {
+      handleMediaTypeChange();
+    }
+  }
+
+  async function healD1Schema() {
+    try {
+      showToast('🔧 Syncing D1 media schema...');
+      const res = await fetch('/api/admin/media/schema-heal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({})
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast('✅ Database schema synced successfully!');
+        return true;
+      }
+      showToast('⚠️ Schema sync returned a warning. Retrying upload...');
+      return false;
+    } catch (err) {
+      showToast('⚠️ Could not reach schema sync endpoint: ' + (err.message || 'Network error'));
+      return false;
+    }
+  }
+
   function handleMediaTypeChange() {
     const type = document.getElementById('upload-asset-type').value;
     const heroBox = document.getElementById('hero-checkbox-container');

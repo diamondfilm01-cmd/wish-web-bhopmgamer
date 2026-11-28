@@ -12,11 +12,9 @@ import {
   UTP_PROTOCOL_NAME,
   UTP_SCHEMA_VERSION,
   UTP_LATEST_SCHEMA_VERSION,
-  UTP_SUPPORTED_SCHEMA_VERSIONS,
   UTP_RUNTIME_API_VERSION,
   UTP_LATEST_RUNTIME_API_VERSION,
   UTP_FESTIVAL_RUNTIME_API_VERSION,
-  UTP_SUPPORTED_RUNTIME_API_VERSIONS,
   validateAndNormalizeFestivalMetadata,
   UTP_SUPPORTED_FIELD_TYPES,
   UTP_SUPPORTED_BINDING_TARGETS,
@@ -29,7 +27,6 @@ import {
   UTP_SUPPORTED_LOGICAL_LINKS,
   isValidLogicalLinkIdentifier,
   normalizeRelationshipIdentifier,
-  isValidSemver,
   isValidIdentifier,
   validateActionDestinationUrl
 } from './template-protocol-schema.js';

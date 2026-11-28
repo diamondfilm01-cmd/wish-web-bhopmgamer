@@ -8,7 +8,6 @@
  */
 
 import {
-  evaluateAssetProtection,
   verifyB2ObjectHealth,
   verifyImgBBImageHealth,
   STORAGE_HEALTH_STATUS

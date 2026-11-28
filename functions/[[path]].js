@@ -295,13 +295,8 @@ export async function onRequest(context) {
     return Response.redirect(new URL('/', context.request.url), 302);
   }
 
-  // Pretty admin and storefront route mapping
+  // Pretty storefront route mapping
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
-  const targetAdminFile = ADMIN_ROUTES_MAP[cleanPath] || ADMIN_ROUTES_MAP[pathname];
-  if (targetAdminFile) {
-    const adminHtml = await serveHtmlAsset(context, targetAdminFile, url.search);
-    if (adminHtml) return adminHtml;
-  }
 
   const isDynamicOrTemplateRoute =
     pathname.startsWith('/api/') ||

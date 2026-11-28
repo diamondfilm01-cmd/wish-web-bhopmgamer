@@ -9,7 +9,6 @@
  */
 
 import { createAuditLogEntry, isAuthoritativeAdmin } from './admin-operations-engine.js';
-import { createInAppNotification } from './notification-engine.js';
 
 // ============================================================================
 // 1. ENUMS & CONSTANTS

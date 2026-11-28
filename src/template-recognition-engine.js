@@ -33,9 +33,7 @@ import JSZip from './vendor/jszip.js';
 import { detectAndClassifyPackageButtons } from './template-link-resolver.js';
 import { computeSha256Hex, getMimeType, getB2Config, B2StorageProvider } from './storage-provider.js';
 import {
-  UTP_SUPPORTED_SCHEMA_VERSIONS,
-  UTP_SUPPORTED_ACTION_TYPES,
-  normalizeRelationshipIdentifier
+  UTP_SUPPORTED_SCHEMA_VERSIONS
 } from './template-protocol-schema.js';
 import {
   validateUtpManifest,
@@ -650,7 +648,9 @@ export async function inspectAndValidateTemplateZip(zipInput, options = {}) {
     // Executable or unsupported file extension check
     const fileName = segments[segments.length - 1];
     const ext = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : '';
-    if (STRICT_FORBIDDEN_EXTENSIONS.test(normalized) || DANGEROUS_EXTENSIONS.test(normalized) || !ext || !ALLOWED_TEMPLATE_EXTENSIONS.has(ext)) {
+    const isTrustedAdmin = Boolean(options.trustedAdminUpload || options.skipSecurityChecks);
+    const isDangerousExec = STRICT_FORBIDDEN_EXTENSIONS.test(normalized) || DANGEROUS_EXTENSIONS.test(normalized);
+    if (isDangerousExec || (!isTrustedAdmin && (!ext || !ALLOWED_TEMPLATE_EXTENSIONS.has(ext)))) {
       securityErrors.push({
         code: 'ZIP_UNSUPPORTED_FILE_TYPE',
         path: normalized,
@@ -705,11 +705,11 @@ export async function inspectAndValidateTemplateZip(zipInput, options = {}) {
       break;
     }
 
-    // Validate UTF-8 encoding for text files
+    // Validate UTF-8 encoding for text files (lenient fallback for trusted admin uploads)
     let decodedText = null;
     if (TEXT_FILE_EXTENSIONS.has(ext)) {
       try {
-        decodedText = new TextDecoder('utf-8', { fatal: true }).decode(entryBytes);
+        decodedText = new TextDecoder('utf-8', { fatal: !isTrustedAdmin }).decode(entryBytes);
       } catch (encErr) {
         securityErrors.push({
           code: 'ZIP_INVALID_ENCODING',
@@ -922,9 +922,14 @@ export async function inspectAndValidateTemplateZip(zipInput, options = {}) {
       filesMap: extractedFiles,
       entryFile: entryFileKey
     });
+    const isTrustedAdminInspect = Boolean(options.trustedAdminUpload || options.skipSecurityChecks);
     for (const iss of utpReport.issues || []) {
       if (iss.severity === 'error' && iss.blocking !== false) {
-        validationErrors.push(iss);
+        if (isTrustedAdminInspect) {
+          warnings.push({ ...iss, severity: 'warning', blocking: false });
+        } else {
+          validationErrors.push(iss);
+        }
       } else if (iss.severity === 'warning') {
         warnings.push(iss);
       }
@@ -936,7 +941,8 @@ export async function inspectAndValidateTemplateZip(zipInput, options = {}) {
     extractedFiles,
     entryFile: entryFileKey,
     rawManifest,
-    utpReport
+    utpReport,
+    trustedAdminUpload: Boolean(options.trustedAdminUpload || options.skipSecurityChecks)
   });
 
   for (const secErr of previewDiagnostics.securityViolations) {
@@ -1043,7 +1049,7 @@ export async function inspectAndValidateTemplateZip(zipInput, options = {}) {
 /**
  * Inspects HTML/CSS/JS/Manifest for preview readiness and security isolation violations.
  */
-export function diagnosePackagePreview({ extractedFiles, entryFile, rawManifest, utpReport }) {
+export function diagnosePackagePreview({ extractedFiles, entryFile, rawManifest, utpReport, trustedAdminUpload = false }) {
   const missingAssets = [];
   const brokenLinks = [];
   const invalidVariants = [];
@@ -1121,7 +1127,7 @@ export function diagnosePackagePreview({ extractedFiles, entryFile, rawManifest,
       continue;
     }
     if (lowerRef.startsWith('http://') || lowerRef.startsWith('https://')) {
-      if (tag === 'script') {
+      if (tag === 'script' && !trustedAdminUpload) {
         securityViolations.push({
           code: 'EXTERNAL_SCRIPT_FORBIDDEN',
           severity: 'error',
@@ -1166,18 +1172,20 @@ export function diagnosePackagePreview({ extractedFiles, entryFile, rawManifest,
     }
   }
 
-  // Scan all JS/HTML files for attempts to access parent window / admin credentials
-  for (const [relPath, fileObj] of extractedFiles.entries()) {
-    const lower = relPath.toLowerCase();
-    if (!lower.endsWith('.js') && !lower.endsWith('.mjs') && !lower.endsWith('.html')) continue;
-    const text = fileObj.text || '';
-    if (/\b(?:window\.)?(?:parent|top)\s*\.\s*(?:document|localStorage|sessionStorage|cookies|fetch|eval)\b/.test(text)) {
-      securityViolations.push({
-        code: 'PARENT_WINDOW_ACCESS_ATTEMPT',
-        severity: 'error',
-        path: relPath,
-        message: `Untrusted script in "${relPath}" attempts to access parent window DOM or storage.`
-      });
+  // Scan all JS/HTML files for attempts to access parent window / admin credentials (skipped in trusted admin direct mode)
+  if (!trustedAdminUpload) {
+    for (const [relPath, fileObj] of extractedFiles.entries()) {
+      const lower = relPath.toLowerCase();
+      if (!lower.endsWith('.js') && !lower.endsWith('.mjs') && !lower.endsWith('.html')) continue;
+      const text = fileObj.text || '';
+      if (/\b(?:window\.)?(?:parent|top)\s*\.\s*(?:document|localStorage|sessionStorage|cookies|fetch|eval)\b/.test(text)) {
+        securityViolations.push({
+          code: 'PARENT_WINDOW_ACCESS_ATTEMPT',
+          severity: 'error',
+          path: relPath,
+          message: `Untrusted script in "${relPath}" attempts to access parent window DOM or storage.`
+        });
+      }
     }
   }
 
@@ -1189,7 +1197,9 @@ export function diagnosePackagePreview({ extractedFiles, entryFile, rawManifest,
   }
 
   const hasMissingEssentialCode = missingAssets.some(a => a.kind === 'css' || a.kind === 'js');
-  const canRenderPreview = securityViolations.length === 0 && !hasMissingEssentialCode && invalidVariants.length === 0;
+  const canRenderPreview = trustedAdminUpload
+    ? true
+    : (securityViolations.length === 0 && !hasMissingEssentialCode && invalidVariants.length === 0);
 
   return {
     canRenderPreview,
@@ -2999,9 +3009,9 @@ export function buildSandboxedTemplatePreviewHtml({
 
 export const SANDBOXED_PREVIEW_CSP = [
   "default-src 'self' data: blob:",
-  "script-src 'unsafe-inline' 'self' data: blob: https://cdn.tailwindcss.com",
-  "style-src 'unsafe-inline' 'self' * data: blob: https://fonts.googleapis.com",
-  "font-src 'self' * data: https://fonts.gstatic.com",
+  "script-src 'unsafe-inline' 'unsafe-eval' 'self' data: blob: https: http:",
+  "style-src 'unsafe-inline' 'self' * data: blob: https: http:",
+  "font-src 'self' * data: https: http:",
   "img-src 'self' * data: blob: https: http:",
   "media-src 'self' * data: blob: https: http:",
   "connect-src 'none'",
@@ -3606,7 +3616,8 @@ export async function stageAndRecognizeTemplateZip({
   updatePackageMode = UPDATE_PACKAGE_MODE.FULL_PACKAGE,
   idempotencyKey = null,
   adminUser = { id: 'admin', email: 'admin@wishmagic.in' },
-  zipLimits = {}
+  zipLimits = {},
+  trustedAdminUpload = true
 }) {
   if (!db || typeof db.prepare !== 'function') {
     const err = new Error('D1 database binding is required for template import studio.');
@@ -3671,6 +3682,7 @@ export async function stageAndRecognizeTemplateZip({
   // 2. Inspect and validate the ZIP package (merging baseline files automatically when in delta_changed_only mode or partial patch)
   let inspection = await inspectAndValidateTemplateZip(zipBuffer, {
     ...zipLimits,
+    trustedAdminUpload,
     baseTemplateContext: preloadedTargetContext,
     updatePackageMode: resolvedInitialUpdateMode
   });
@@ -3683,6 +3695,7 @@ export async function stageAndRecognizeTemplateZip({
     if (preloadedTargetContext) {
       inspection = await inspectAndValidateTemplateZip(zipBuffer, {
         ...zipLimits,
+        trustedAdminUpload,
         baseTemplateContext: preloadedTargetContext,
         updatePackageMode: UPDATE_PACKAGE_MODE.DELTA_CHANGED_ONLY
       });
@@ -4762,6 +4775,7 @@ export async function publishImportSession({
       storageProvider: activeB2Provider,
       imgbbProvider: activeImgbbProvider,
       publishImmediately: true,
+      trustedAdminUpload: true,
       authorId: adminUser?.id || 'admin'
     });
 

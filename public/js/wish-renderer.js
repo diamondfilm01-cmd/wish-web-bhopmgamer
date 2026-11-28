@@ -662,7 +662,7 @@
     customStage.className = "w-full min-h-screen flex flex-col items-center p-0 m-0";
     customStage.innerHTML = `
       <div class="w-full min-h-screen overflow-hidden bg-black/20">
-        <iframe id="wish-custom-template-iframe" src="${customRuntimeUrl}" class="w-full min-h-screen h-screen border-0 bg-transparent" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="Celebration Experience"></iframe>
+        <iframe id="wish-custom-template-iframe" src="${customRuntimeUrl}" class="w-full min-h-screen h-screen border-0 bg-transparent" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox" title="Celebration Experience"></iframe>
       </div>
     `;
     storyFlow.appendChild(customStage);
@@ -2342,6 +2342,9 @@
       .catch(() => {});
 
     startViewDurationBeacon(slugOrId);
+    if (window2.WishViralUI && typeof window2.WishViralUI.mountForUnlockedWish === "function") {
+      window2.WishViralUI.mountForUnlockedWish(wish, customData);
+    }
   }
 
   window2.WishEngagementUI = {
@@ -2455,4 +2458,464 @@
     simulateLifecycleStatus
   };
   window2.toggleSoundtrackPlayback = toggleSoundtrackPlayback;
+
+  // ===========================================================================
+  // PART 56: STORY CARD DOWNLOAD, DIGITAL GIFT ENVELOPE & GROUP SIGNING BOARD
+  // ===========================================================================
+  const GROUP_EMOJIS = ["🎉", "💖", "🎂", "🥳", "✨", "🙏", "🤗", "💐"];
+  const GROUP_CARD_COLORS = [
+    { id: "pink", bg: "from-pink-500/20 to-rose-500/15 border-pink-400/35" },
+    { id: "purple", bg: "from-purple-500/20 to-indigo-500/15 border-purple-400/35" },
+    { id: "amber", bg: "from-amber-500/20 to-orange-500/15 border-amber-400/35" },
+    { id: "emerald", bg: "from-emerald-500/20 to-teal-500/15 border-emerald-400/35" },
+    { id: "sky", bg: "from-sky-500/20 to-blue-500/15 border-sky-400/35" }
+  ];
+  let _groupBoardWish = null;
+  let _groupBoardSignatures = [];
+  let _groupSelectedEmoji = "🎉";
+  let _groupSelectedColor = "pink";
+  let _groupPendingPhotoDataUrl = "";
+  let _groupFormOpen = false;
+  let _giftUnsealed = false;
+
+  function escViral(str) {
+    return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function safeGiftHref(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(s)) return "";
+    try {
+      const u = new URL(s);
+      if (u.protocol === "https:" || u.protocol === "http:") return u.href;
+    } catch (_) {}
+    return "";
+  }
+
+  function renderGiftEnvelopeSection(wish, customData) {
+    const container = document.getElementById("wish-gift-envelope-container");
+    if (!container) return;
+    const ge = (wish && wish.giftEnvelope) || (customData && customData.giftEnvelope) || null;
+    if (!ge || !ge.enabled) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+    const sender = (customData && (customData.sender_name || customData.senderName)) || (wish && wish.buyerName) || "Someone Special";
+    const giftCode = ge.voucherCode || ge.code || "";
+    const giftAmount = ge.amountLabel || ge.amount || "";
+    const safeUrl = safeGiftHref(ge.giftUrl || ge.url || "");
+    container.classList.remove("hidden");
+
+    if (!_giftUnsealed) {
+      container.innerHTML = `
+        <div id="wm-gift-envelope-card" class="rounded-3xl bg-gradient-to-br from-amber-500/20 via-rose-500/20 to-purple-600/25 backdrop-blur-2xl border border-amber-300/40 p-6 sm:p-7 text-center shadow-2xl space-y-4">
+          <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-tr from-amber-400 via-pink-500 to-rose-500 flex items-center justify-center text-3xl shadow-xl shadow-amber-500/30 animate-bounce">
+            🧧
+          </div>
+          <div>
+            <span class="inline-block px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] font-black uppercase tracking-widest text-amber-200">
+              Wax-Sealed Digital Gift Envelope
+            </span>
+            <h3 class="text-xl sm:text-2xl font-display font-black text-white mt-2">
+              ${escViral(ge.title || "A Special Gift For You 🎁")}
+            </h3>
+            <p class="text-xs sm:text-sm text-amber-100/80 mt-1">
+              ${escViral(sender)} tucked a surprise gift envelope inside this wish!
+            </p>
+          </div>
+          <button type="button" id="wm-gift-unseal-btn" onclick="window.WishViralUI.unsealGiftEnvelope()" class="px-6 py-3 rounded-full bg-gradient-to-r from-amber-400 via-pink-500 to-rose-500 hover:brightness-110 active:scale-95 text-white font-extrabold text-xs sm:text-sm shadow-xl shadow-amber-500/30 transition cursor-pointer">
+            🎁 Tap to Unseal Your Gift ✨
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    let payloadBlock = "";
+    if (ge.type === "voucher" && giftCode) {
+      payloadBlock = `
+        <div class="p-4 rounded-2xl bg-black/45 border border-amber-300/40 space-y-2">
+          ${ge.brand ? `<div class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">${escViral(ge.brand)}${giftAmount ? ` · ${escViral(giftAmount)}` : ""}</div>` : (giftAmount ? `<div class="text-lg font-black text-amber-300">${escViral(giftAmount)}</div>` : "")}
+          <div class="flex items-center justify-between gap-2 bg-white/10 rounded-xl px-3.5 py-2.5 border border-white/15">
+            <code id="wm-gift-code-value" class="font-mono font-black text-base sm:text-lg tracking-wider text-amber-200 select-all break-all">${escViral(giftCode)}</code>
+            <button type="button" onclick="window.WishViralUI.copyText('${escViral(giftCode).replace(/'/g, "\\'")}', this)" class="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs flex-shrink-0 transition cursor-pointer">Copy</button>
+          </div>
+        </div>
+      `;
+    } else if (ge.type === "link" && safeUrl) {
+      payloadBlock = `
+        <div class="p-4 rounded-2xl bg-black/40 border border-amber-300/40 space-y-3">
+          ${ge.brand || giftAmount ? `<div class="text-sm font-black text-amber-200">${escViral([ge.brand, giftAmount].filter(Boolean).join(" · "))}</div>` : ""}
+          <a href="${escViral(safeUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full bg-gradient-to-r from-amber-400 to-pink-500 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm shadow-lg transition">
+            <span>🎁 Claim Your Gift Now</span>
+            <span>↗</span>
+          </a>
+        </div>
+      `;
+    } else {
+      payloadBlock = `
+        <div class="p-4 rounded-2xl bg-black/40 border border-amber-300/40 space-y-2">
+          ${ge.brand ? `<div class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">${escViral(ge.brand)}</div>` : ""}
+          ${giftAmount ? `<div class="text-3xl font-display font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-yellow-100 to-pink-200">${escViral(giftAmount)}</div>` : ""}
+          ${ge.upiId ? `
+            <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs font-mono text-amber-100">
+              <span>UPI: ${escViral(ge.upiId)}</span>
+              <button type="button" onclick="window.WishViralUI.copyText('${escViral(ge.upiId).replace(/'/g, "\\'")}', this)" class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-bold text-[10px] cursor-pointer">Copy</button>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    container.innerHTML = `
+      <div id="wm-gift-envelope-card" class="rounded-3xl bg-gradient-to-br from-amber-500/25 via-rose-500/20 to-purple-700/30 backdrop-blur-2xl border-2 border-amber-300/50 p-6 sm:p-7 text-center shadow-2xl space-y-4">
+        <div class="flex items-center justify-center gap-2">
+          <span class="text-2xl">🎉</span>
+          <span class="px-3 py-1 rounded-full bg-emerald-400/20 border border-emerald-300/40 text-[10px] font-black uppercase tracking-widest text-emerald-200">Gift Unsealed!</span>
+          <span class="text-2xl">🎁</span>
+        </div>
+        <h3 class="text-xl sm:text-2xl font-display font-black text-white">${escViral(ge.title || "A Special Gift For You 🎁")}</h3>
+        ${payloadBlock}
+        ${ge.note ? `<p class="text-xs sm:text-sm text-amber-100/90 italic leading-relaxed">"${escViral(ge.note)}"</p>` : ""}
+        <p class="text-[11px] text-purple-200/75 font-semibold">— With love from ${escViral(sender)} 💖</p>
+      </div>
+    `;
+  }
+
+  function renderGroupWishBoardDOM() {
+    const container = document.getElementById("wish-group-board-container");
+    if (!container || !_groupBoardWish) return;
+    const wish = _groupBoardWish;
+    const canSign = Boolean(wish.groupWishEnabled);
+    if (!canSign && _groupBoardSignatures.length === 0) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+
+    const recipient = (wish.customData && (wish.customData.recipient_name || wish.customData.recipientName)) || wish.recipientName || "Someone Special";
+    const urlParams = new URLSearchParams(window2.location.search || "");
+    const hasInviteParam = Boolean(urlParams.get("invite"));
+    const inviteUrl = wish.groupInviteToken ? `${window2.location.origin}/w/${encodeURIComponent(wish.slug || wish.id)}?invite=${encodeURIComponent(wish.groupInviteToken)}` : "";
+
+    const cardsHtml = _groupBoardSignatures.length > 0
+      ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+          ${_groupBoardSignatures.map((sig) => {
+            const colorObj = GROUP_CARD_COLORS.find((c) => c.id === sig.cardColor) || GROUP_CARD_COLORS[0];
+            const dateStr = sig.createdAt ? new Date(sig.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+            return `
+              <article class="rounded-2xl bg-gradient-to-br ${colorObj.bg} backdrop-blur-xl border p-4 shadow-lg flex flex-col gap-2.5 relative">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center text-lg flex-shrink-0">${escViral(sig.emoji || "🎉")}</span>
+                    <div class="min-w-0">
+                      <div class="text-sm font-extrabold text-white truncate">${escViral(sig.signerName)}</div>
+                      <div class="text-[10px] font-semibold text-purple-200/80">${escViral(sig.signerRelation || "Friend")}${dateStr ? ` · ${escViral(dateStr)}` : ""}</div>
+                    </div>
+                  </div>
+                  ${wish.isOwner ? `<button type="button" onclick="window.WishViralUI.deleteGroupSignature('${escViral(sig.id)}')" class="p-1.5 rounded-lg bg-black/30 hover:bg-rose-500/40 text-white/75 hover:text-white text-[11px] cursor-pointer" title="Remove signature">🗑️</button>` : ""}
+                </div>
+                ${sig.photoUrl ? `<div class="w-full h-36 rounded-xl overflow-hidden border border-white/15 bg-black/30"><img src="${escViral(sig.photoUrl)}" alt="${escViral(sig.signerName)}" class="w-full h-full object-cover" loading="lazy"/></div>` : ""}
+                <p class="text-xs sm:text-sm text-white/95 leading-relaxed whitespace-pre-line">${escViral(sig.message)}</p>
+              </article>
+            `;
+          }).join("")}
+        </div>`
+      : `<div class="p-5 rounded-2xl bg-white/5 border border-white/15 text-xs text-purple-200/80 text-center">
+          No friend wishes yet — be the first to sign ${escViral(recipient)}'s surprise board! ✨
+        </div>`;
+
+    const formHtml = (canSign && _groupFormOpen) ? `
+      <form id="wm-group-sign-form" onsubmit="window.WishViralUI.submitGroupSignature(event)" class="p-4 sm:p-5 rounded-2xl bg-black/45 border border-pink-400/35 text-left space-y-3">
+        <div class="flex items-center justify-between">
+          <h4 class="text-sm font-extrabold text-white">✍️ Add Your Wish for ${escViral(recipient)}</h4>
+          <button type="button" onclick="window.WishViralUI.toggleGroupSignForm(false)" class="text-xs text-purple-300 hover:text-white cursor-pointer">✕ Close</button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="text-[11px] font-bold text-purple-200 block mb-1">Your Name *</label>
+            <input type="text" id="wm-gs-name" required maxlength="60" placeholder="e.g. Rohan" class="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white placeholder-purple-300/60 text-xs font-semibold focus:outline-none focus:border-pink-400"/>
+          </div>
+          <div>
+            <label class="text-[11px] font-bold text-purple-200 block mb-1">Relation (Optional)</label>
+            <input type="text" id="wm-gs-relation" maxlength="40" placeholder="e.g. Best Friend, Sister, Colleague" class="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white placeholder-purple-300/60 text-xs font-semibold focus:outline-none focus:border-pink-400"/>
+          </div>
+        </div>
+
+        <div>
+          <label class="text-[11px] font-bold text-purple-200 block mb-1">Pick Emoji</label>
+          <div class="flex flex-wrap gap-1.5">
+            ${GROUP_EMOJIS.map((em) => `<button type="button" onclick="window.WishViralUI.selectGroupEmoji('${em}')" class="w-8 h-8 rounded-xl border text-base flex items-center justify-center cursor-pointer transition ${_groupSelectedEmoji === em ? "bg-pink-500/40 border-pink-400 scale-110" : "bg-white/10 border-white/15 hover:bg-white/20"}">${em}</button>`).join("")}
+          </div>
+        </div>
+
+        <div>
+          <label class="text-[11px] font-bold text-purple-200 block mb-1">Your Wish Message *</label>
+          <textarea id="wm-gs-message" required rows="3" maxlength="500" placeholder="Write your birthday wish, memory, or funny note..." class="w-full px-3 py-2.5 rounded-xl bg-white/10 border border-white/20 text-white placeholder-purple-300/60 text-xs sm:text-sm focus:outline-none focus:border-pink-400 resize-none"></textarea>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-[11px] font-bold text-purple-100 cursor-pointer">
+            <span>📸 Add Photo (Optional)</span>
+            <input type="file" id="wm-gs-photo" accept="image/*" class="hidden" onchange="window.WishViralUI.handleGroupPhotoSelect(this)"/>
+          </label>
+          <span id="wm-gs-photo-status" class="text-[11px] text-emerald-300 font-semibold">${_groupPendingPhotoDataUrl ? "✅ Photo ready (WebP compressed)" : ""}</span>
+        </div>
+
+        <div id="wm-gs-feedback" class="hidden p-2.5 rounded-xl text-xs font-semibold text-center"></div>
+
+        <button type="submit" id="wm-gs-submit-btn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-extrabold text-xs sm:text-sm shadow-lg transition cursor-pointer">
+          Post My Wish to Board 🎉
+        </button>
+      </form>
+    ` : "";
+
+    container.classList.remove("hidden");
+    container.innerHTML = `
+      <div class="rounded-3xl bg-white/10 backdrop-blur-2xl border border-white/20 p-5 sm:p-6 shadow-2xl space-y-4">
+        ${hasInviteParam && canSign ? `
+          <div class="p-3 rounded-2xl bg-gradient-to-r from-pink-500/25 to-purple-600/25 border border-pink-400/40 text-xs font-bold text-pink-100 text-center">
+            🎉 You were invited to sign ${escViral(recipient)}'s Group Wish Board! Drop your wish below — no sign-in needed.
+          </div>
+        ` : ""}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="text-left">
+            <div class="flex items-center gap-2">
+              <span class="text-xl">👥</span>
+              <h3 class="text-lg sm:text-xl font-display font-black text-white">Friends &amp; Family Wish Board</h3>
+              <span class="px-2 py-0.5 rounded-full bg-pink-500/25 border border-pink-400/40 text-[11px] font-extrabold text-pink-200">${_groupBoardSignatures.length}</span>
+            </div>
+            <p class="text-[11px] text-purple-200/75 mt-0.5">Heartfelt wishes signed by loved ones for ${escViral(recipient)}</p>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">
+            ${inviteUrl ? `<button type="button" onclick="window.WishViralUI.copyText('${escViral(inviteUrl).replace(/'/g, "\\'")}', this)" class="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs cursor-pointer transition">🔗 Copy Friend Invite</button>` : ""}
+            ${canSign ? `<button type="button" onclick="window.WishViralUI.toggleGroupSignForm()" class="px-4 py-2 rounded-full bg-gradient-to-r from-pink-500 to-purple-600 hover:brightness-110 text-white font-extrabold text-xs shadow-lg cursor-pointer transition">✍️ Add Your Wish</button>` : ""}
+          </div>
+        </div>
+        ${formHtml}
+        ${cardsHtml}
+      </div>
+    `;
+  }
+
+  window2.WishViralUI = {
+    async mountForUnlockedWish(wish, customData) {
+      _giftUnsealed = false;
+      renderGiftEnvelopeSection(wish, customData);
+
+      const slugOrId = wish && (wish.slug || wish.id);
+      if (!slugOrId) return;
+      _groupBoardWish = {
+        ...wish,
+        customData: customData || wish.customData || {},
+        groupWishEnabled: Boolean(wish.groupWishEnabled || (customData && customData.groupWishEnabled))
+      };
+
+      const urlParams = new URLSearchParams(window2.location.search || "");
+      const invite = (urlParams.get("invite") || "").trim();
+      if (invite && _groupBoardWish.groupWishEnabled) {
+        _groupFormOpen = true;
+      }
+
+      try {
+        const res = await fetch(`/api/wishes/${encodeURIComponent(slugOrId)}/group-signatures${invite ? `?invite=${encodeURIComponent(invite)}` : ""}`, {
+          headers: { Accept: "application/json" }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.success) {
+          _groupBoardSignatures = Array.isArray(data.signatures) ? data.signatures : [];
+          if (typeof data.groupWishEnabled === "boolean") {
+            _groupBoardWish.groupWishEnabled = data.groupWishEnabled;
+          }
+        }
+      } catch (_) {}
+
+      renderGroupWishBoardDOM();
+      if (invite && _groupBoardWish.groupWishEnabled) {
+        setTimeout(() => {
+          const el = document.getElementById("wish-group-board-container");
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 700);
+      }
+    },
+
+    unsealGiftEnvelope() {
+      _giftUnsealed = true;
+      if (typeof window2.confetti === "function") {
+        window2.confetti({ particleCount: 95, spread: 80, origin: { y: 0.65 } });
+      }
+      renderGiftEnvelopeSection(currentRawWish, extractCustomDataObject(currentRawWish || {}));
+    },
+
+    async copyText(text, btnEl) {
+      try {
+        if (navigator.clipboard && window2.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+        }
+        if (btnEl) {
+          const prev = btnEl.textContent;
+          btnEl.textContent = "Copied! ✓";
+          setTimeout(() => { btnEl.textContent = prev; }, 2000);
+        }
+      } catch (_) {}
+    },
+
+    async downloadStoryCard(btnEl) {
+      if (!window2.WishStoryCard || !currentRawWish) return;
+      const origHtml = btnEl ? btnEl.innerHTML : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerHTML = `<span class="text-xs">⏳</span><span class="text-[11px] font-bold text-white/90 hidden sm:inline">Creating...</span>`;
+      }
+      try {
+        await window2.WishStoryCard.downloadStoryCard(currentRawWish);
+        if (window2.WishToast) {
+          window2.WishToast.show({ title: "Story Card Ready! 📲", message: "9:16 HD PNG saved for WhatsApp Status & Instagram Story.", type: "success" });
+        }
+      } catch (err) {
+        console.warn("[WishViralUI] Story card error:", err);
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.innerHTML = origHtml;
+        }
+      }
+    },
+
+    toggleGroupSignForm(forceState) {
+      _groupFormOpen = typeof forceState === "boolean" ? forceState : !_groupFormOpen;
+      renderGroupWishBoardDOM();
+      if (_groupFormOpen) {
+        setTimeout(() => document.getElementById("wm-gs-name")?.focus(), 100);
+      }
+    },
+
+    selectGroupEmoji(em) {
+      _groupSelectedEmoji = em;
+      const nameVal = document.getElementById("wm-gs-name")?.value || "";
+      const relVal = document.getElementById("wm-gs-relation")?.value || "";
+      const msgVal = document.getElementById("wm-gs-message")?.value || "";
+      renderGroupWishBoardDOM();
+      if (document.getElementById("wm-gs-name")) document.getElementById("wm-gs-name").value = nameVal;
+      if (document.getElementById("wm-gs-relation")) document.getElementById("wm-gs-relation").value = relVal;
+      if (document.getElementById("wm-gs-message")) document.getElementById("wm-gs-message").value = msgVal;
+    },
+
+    async handleGroupPhotoSelect(input) {
+      if (!input || !input.files || !input.files[0]) return;
+      const statusEl = document.getElementById("wm-gs-photo-status");
+      if (statusEl) statusEl.textContent = "⏳ Compressing photo...";
+      try {
+        if (window2.WishImageOptimizer && typeof window2.WishImageOptimizer.fileToCompressedDataUrl === "function") {
+          const res = await window2.WishImageOptimizer.fileToCompressedDataUrl(input.files[0], { maxDimension: 900, quality: 0.78 });
+          _groupPendingPhotoDataUrl = res.dataUrl || "";
+          if (statusEl) statusEl.textContent = res.compressed ? `✅ Ready (${res.summary})` : "✅ Photo ready";
+        } else {
+          const reader = new FileReader();
+          reader.onload = () => {
+            _groupPendingPhotoDataUrl = String(reader.result || "");
+            if (statusEl) statusEl.textContent = "✅ Photo ready";
+          };
+          reader.readAsDataURL(input.files[0]);
+        }
+      } catch (_) {
+        if (statusEl) statusEl.textContent = "⚠️ Could not read photo";
+      }
+    },
+
+    async submitGroupSignature(event) {
+      if (event) event.preventDefault();
+      if (!_groupBoardWish) return;
+      const slugOrId = _groupBoardWish.slug || _groupBoardWish.id;
+      const nameVal = (document.getElementById("wm-gs-name")?.value || "").trim();
+      const relVal = (document.getElementById("wm-gs-relation")?.value || "").trim();
+      const msgVal = (document.getElementById("wm-gs-message")?.value || "").trim();
+      const fb = document.getElementById("wm-gs-feedback");
+      const btn = document.getElementById("wm-gs-submit-btn");
+
+      if (!nameVal || !msgVal) {
+        if (fb) {
+          fb.className = "p-2.5 rounded-xl text-xs font-semibold text-center bg-rose-500/25 border border-rose-400/40 text-rose-100";
+          fb.textContent = "Please enter your name and wish message.";
+          fb.classList.remove("hidden");
+        }
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = "Posting wish..."; }
+      try {
+        const res = await fetch(`/api/wishes/${encodeURIComponent(slugOrId)}/group-signatures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            signerName: nameVal,
+            signerRelation: relVal || "Friend",
+            message: msgVal,
+            emoji: _groupSelectedEmoji,
+            cardColor: _groupSelectedColor,
+            photoUrl: _groupPendingPhotoDataUrl
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          if (fb) {
+            fb.className = "p-2.5 rounded-xl text-xs font-semibold text-center bg-rose-500/25 border border-rose-400/40 text-rose-100";
+            fb.textContent = (data && data.error && data.error.message) || data.message || "Could not post your wish.";
+            fb.classList.remove("hidden");
+          }
+          return;
+        }
+        if (data.signature) {
+          _groupBoardSignatures = [data.signature, ..._groupBoardSignatures];
+        }
+        _groupPendingPhotoDataUrl = "";
+        _groupFormOpen = false;
+        renderGroupWishBoardDOM();
+        if (typeof window2.confetti === "function") {
+          window2.confetti({ particleCount: 75, spread: 75, origin: { y: 0.7 } });
+        }
+      } catch (_) {
+        if (fb) {
+          fb.className = "p-2.5 rounded-xl text-xs font-semibold text-center bg-rose-500/25 border border-rose-400/40 text-rose-100";
+          fb.textContent = "Network error. Please try again.";
+          fb.classList.remove("hidden");
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Post My Wish to Board 🎉"; }
+      }
+    },
+
+    async deleteGroupSignature(sigId) {
+      if (!_groupBoardWish || !sigId) return;
+      const slugOrId = _groupBoardWish.slug || _groupBoardWish.id;
+      const headers = { Accept: "application/json" };
+      try {
+        const sess = window2.WishAuth && window2.WishAuth.getSession ? window2.WishAuth.getSession() : null;
+        if (sess && sess.token) headers.Authorization = `Bearer ${sess.token}`;
+      } catch (_) {}
+      try {
+        const res = await fetch(`/api/wishes/${encodeURIComponent(slugOrId)}/group-signatures/${encodeURIComponent(sigId)}`, {
+          method: "DELETE",
+          headers,
+          credentials: "include"
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          _groupBoardSignatures = _groupBoardSignatures.filter((s) => s.id !== sigId);
+          renderGroupWishBoardDOM();
+        }
+      } catch (_) {}
+    }
+  };
 })(window);

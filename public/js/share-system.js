@@ -1,5 +1,13 @@
 (function(window2) {
   "use strict";
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
   const WishSlugService = {
     /**
      * Sanitizes a string into a URL-friendly slug component
@@ -795,7 +803,10 @@
      * Allows creators to see how their link looks on WhatsApp, Twitter/X, and iMessage
      */
     renderSocialPreviewHTML(meta, platform = "whatsapp") {
-      const { title, description, publicUrl, imageUrl } = meta;
+      const title = escapeHtml(meta.title);
+      const description = escapeHtml(meta.description);
+      const publicUrl = escapeHtml(meta.publicUrl);
+      const imageUrl = escapeHtml(meta.imageUrl);
       const displayDomain = "wishmagic.live";
       if (platform === "whatsapp") {
         return `
@@ -1045,7 +1056,7 @@ Open it here to unwrap: ${publicUrl} \u{1F496}`;
                 Share Celebration Website
               </h3>
               <p class="text-xs text-purple-300/80">
-                Created with love for <strong class="text-pink-400 font-bold">${meta.recipient}</strong>
+                Created with love for <strong class="text-pink-400 font-bold">${escapeHtml(meta.recipient)}</strong>
               </p>
             </div>
           </div>
@@ -1060,8 +1071,8 @@ Open it here to unwrap: ${publicUrl} \u{1F496}`;
               </span>
             </div>
             <div class="flex items-center justify-between gap-2 p-1.5 pl-3.5 rounded-2xl bg-purple-950/70 border border-purple-500/40 shadow-inner">
-              <input id="modal-share-link-input" type="text" readonly value="${meta.publicUrl}" class="w-full bg-transparent text-xs font-mono text-pink-200 focus:outline-none select-all truncate"/>
-              <button onclick="WishShareSystem.copyLink('${meta.publicUrl}', this)" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-bold text-xs shadow flex items-center gap-1.5 flex-shrink-0 transition cursor-pointer">
+              <input id="modal-share-link-input" type="text" readonly value="${escapeHtml(meta.publicUrl)}" class="w-full bg-transparent text-xs font-mono text-pink-200 focus:outline-none select-all truncate"/>
+              <button type="button" onclick="WishShareSystem.copyActivePublicLink(this)" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 hover:brightness-110 active:scale-95 text-white font-bold text-xs shadow flex items-center gap-1.5 flex-shrink-0 transition cursor-pointer">
                 <span class="material-symbols-outlined text-[15px]">content_copy</span>
                 <span>Copy Link</span>
               </button>
@@ -1095,6 +1106,40 @@ Open it here to unwrap: ${publicUrl} \u{1F496}`;
             </a>
           </div>
 
+          <!-- Part 56: 1-Click WhatsApp Status / Instagram Story Card (9:16 PNG) -->
+          <div class="p-4 rounded-2xl bg-gradient-to-r from-pink-500/20 via-purple-600/20 to-amber-500/20 border border-pink-400/35 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div class="text-center sm:text-left">
+              <h4 class="font-bold text-sm text-white flex items-center justify-center sm:justify-start gap-1.5">
+                <span>📲</span>
+                <span>WhatsApp Status &amp; IG Story Card (9:16)</span>
+              </h4>
+              <p class="text-[11px] text-purple-200/85 mt-0.5">Download a ready-to-post HD vertical story card with photo &amp; wish text.</p>
+            </div>
+            <button type="button" onclick="WishShareSystem.downloadStoryCardForActiveWish(this)" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-amber-500 hover:brightness-110 active:scale-95 text-white font-extrabold text-xs shadow-lg flex items-center gap-1.5 flex-shrink-0 transition cursor-pointer">
+              <span>✨</span>
+              <span>Download Story Card</span>
+            </button>
+          </div>
+
+          ${(wishOrData && (wishOrData.groupWishEnabled || wishOrData.customData?.groupWishEnabled)) ? (() => {
+            const tok = wishOrData.groupInviteToken || wishOrData.customData?.groupInviteToken || "";
+            const inviteLink = tok ? `${meta.publicUrl}?invite=${encodeURIComponent(tok)}` : `${meta.publicUrl}?invite=friends`;
+            WishShareSystem._activeInviteLink = inviteLink;
+            const waInvite = `https://api.whatsapp.com/send?text=${encodeURIComponent(`🎉 Hey! Help me surprise ${meta.recipient}! Add your birthday wish & photo to our Group Wish Board here (no login needed): ${inviteLink}`)}`;
+            return `
+              <div class="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-extrabold text-emerald-200">👥 Group Wish Friend Invite Link</span>
+                  <a href="${escapeHtml(waInvite)}" target="_blank" class="px-2.5 py-1 rounded-lg bg-[#25D366] text-white text-[10px] font-extrabold hover:brightness-110 transition">WhatsApp Friends</a>
+                </div>
+                <div class="flex items-center gap-2 p-1.5 pl-3 rounded-xl bg-black/40 border border-emerald-400/30">
+                  <input type="text" readonly value="${escapeHtml(inviteLink)}" class="w-full bg-transparent text-[11px] font-mono text-emerald-100 focus:outline-none truncate"/>
+                  <button type="button" onclick="WishShareSystem.copyActiveInviteLink(this)" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] flex-shrink-0 cursor-pointer transition">Copy Invite</button>
+                </div>
+              </div>
+            `;
+          })() : ""}
+
           <!-- Section: QR Code & Printable Greeting Card Download -->
           <div class="p-4 rounded-2xl bg-purple-950/40 border border-purple-500/20 flex flex-col sm:flex-row items-center gap-4">
             <div class="p-2 bg-white rounded-2xl shadow-xl flex-shrink-0">
@@ -1108,7 +1153,7 @@ Open it here to unwrap: ${publicUrl} \u{1F496}`;
               <p class="text-[11px] text-purple-300/80 leading-relaxed">
                 Download a high-resolution dark luxury card with this QR code to print inside physical gift envelopes or anniversary cards!
               </p>
-              <button onclick="WishQRCodeService.downloadQRCardPNG('${meta.publicUrl}', '${meta.recipient}', '${meta.title}')" class="py-2 px-4 rounded-xl bg-purple-800/80 hover:bg-purple-700 text-purple-100 font-bold text-xs border border-purple-500/40 shadow flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer">
+              <button type="button" onclick="WishShareSystem.downloadQRCardForActiveWish()" class="py-2 px-4 rounded-xl bg-purple-800/80 hover:bg-purple-700 text-purple-100 font-bold text-xs border border-purple-500/40 shadow flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer">
                 <span class="material-symbols-outlined text-[16px]">download</span>
                 <span>Download Print Card (PNG)</span>
               </button>
@@ -1138,6 +1183,61 @@ Open it here to unwrap: ${publicUrl} \u{1F496}`;
       `;
       modal.classList.remove("hidden");
       WishShareSystem._activeMeta = meta;
+      WishShareSystem._activeWish = wishOrData;
+    },
+    copyActivePublicLink(btnEl) {
+      if (WishShareSystem._activeMeta && WishShareSystem._activeMeta.publicUrl) {
+        return WishShareSystem.copyLink(WishShareSystem._activeMeta.publicUrl, btnEl);
+      }
+      return false;
+    },
+    copyActiveInviteLink(btnEl) {
+      if (WishShareSystem._activeInviteLink) {
+        return WishShareSystem.copyLink(WishShareSystem._activeInviteLink, btnEl);
+      }
+      return false;
+    },
+    downloadQRCardForActiveWish() {
+      const m = WishShareSystem._activeMeta;
+      if (!m || !m.publicUrl) return;
+      WishQRCodeService.downloadQRCardPNG(m.publicUrl, m.recipient, m.title);
+    },
+    async downloadStoryCardForActiveWish(btnEl) {
+      const wish = WishShareSystem._activeWish || WishShareSystem._activeMeta;
+      if (!wish) return;
+      const origHtml = btnEl ? btnEl.innerHTML : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerHTML = "<span>⏳</span><span>Generating HD PNG...</span>";
+      }
+      try {
+        if (!window2.WishStoryCard) {
+          if (window2.WishLazyLoader && typeof window2.WishLazyLoader.loadScript === "function") {
+            await window2.WishLazyLoader.loadScript("/js/story-card-generator.js");
+          } else {
+            await new Promise((resolve, reject) => {
+              const s = document.createElement("script");
+              s.src = "/js/story-card-generator.js";
+              s.onload = resolve;
+              s.onerror = reject;
+              document.head.appendChild(s);
+            });
+          }
+        }
+        if (window2.WishStoryCard && typeof window2.WishStoryCard.downloadStoryCard === "function") {
+          await window2.WishStoryCard.downloadStoryCard(wish);
+          if (window2.WishToast) {
+            window2.WishToast.show({ title: "Story Card Saved! 📲", message: "9:16 HD PNG ready for WhatsApp Status & Instagram Story.", type: "success" });
+          }
+        }
+      } catch (err) {
+        console.warn("[WishShareSystem] Story card generation error:", err);
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.innerHTML = origHtml;
+        }
+      }
     },
     switchSocialTab(platform) {
       const container = document.getElementById("modal-social-preview-container");

@@ -2674,3 +2674,36 @@ CREATE INDEX IF NOT EXISTS idx_wish_reactions_created_at ON wish_reactions(creat
 INSERT OR IGNORE INTO _migrations (id, name, applied_at) VALUES
 ('mig_0041', '0041_part54_wish_engagement_locks_and_analytics.sql', '2026-10-21T00:00:00.000Z');
 
+
+-- ============================================================================
+-- WishMagic Cloudflare D1 Architecture Migration (Part 56)
+-- Migration: 0042_part56_group_wishes_and_gift_envelope.sql
+-- Description:
+--   Group Wish Signing Board (wish_group_signatures) & Digital Gift / Shagun Envelope
+-- ============================================================================
+
+ALTER TABLE wishes ADD COLUMN group_wish_enabled INTEGER DEFAULT 0;
+ALTER TABLE wishes ADD COLUMN group_invite_token TEXT DEFAULT '';
+ALTER TABLE wishes ADD COLUMN gift_envelope_json TEXT DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS wish_group_signatures (
+  id TEXT PRIMARY KEY,
+  wish_id TEXT NOT NULL,
+  signer_name TEXT NOT NULL,
+  signer_relation TEXT DEFAULT '',
+  message TEXT NOT NULL,
+  emoji TEXT NOT NULL DEFAULT '🎉',
+  photo_url TEXT DEFAULT '',
+  card_color TEXT DEFAULT 'rose',
+  status TEXT NOT NULL DEFAULT 'approved',
+  ip_hash TEXT DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wish_group_signatures_wish_id ON wish_group_signatures(wish_id);
+CREATE INDEX IF NOT EXISTS idx_wish_group_signatures_created_at ON wish_group_signatures(created_at);
+
+INSERT OR IGNORE INTO _migrations (id, name, applied_at) VALUES
+('mig_0042', '0042_part56_group_wishes_and_gift_envelope.sql', '2026-10-22T00:00:00.000Z');
+
+

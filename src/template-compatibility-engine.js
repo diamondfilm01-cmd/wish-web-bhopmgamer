@@ -9,8 +9,6 @@
  */
 
 import {
-  UTP_SCHEMA_VERSION,
-  UTP_RUNTIME_API_VERSION,
   UTP_SUPPORTED_FIELD_TYPES,
   UTP_CAPABILITY_REGISTRY
 } from './template-protocol-schema.js';
@@ -19,11 +17,6 @@ import {
   validateUtpManifest,
   normalizeManifestToUtp
 } from './template-protocol-validator.js';
-
-import {
-  VERSION_LIFECYCLE_STATUS,
-  validateTemplateVersionForRelease
-} from './template-version-engine.js';
 
 export const COMPATIBILITY_OUTCOME = {
   COMPATIBLE: 'compatible',

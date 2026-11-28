@@ -8,7 +8,6 @@
  * Standard Indian Business Reporting Timezone: Asia/Kolkata (UTC+05:30).
  */
 
-import { isAuthoritativeAdmin, createAuditLogEntry } from './admin-operations-engine.js';
 import { ORDER_STATUS } from './commerce-engine.js';
 
 // ============================================================================
