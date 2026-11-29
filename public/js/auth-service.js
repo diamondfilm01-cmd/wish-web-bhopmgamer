@@ -727,11 +727,11 @@
       navContainers.forEach((container) => {
         container.innerHTML = `
           <div class="relative inline-flex items-center flex-shrink-0" id="account-dropdown-wrapper">
-            <button type="button" onclick="window.toggleAccountMenu(event)" class="w-8 h-8 sm:w-8.5 sm:h-8.5 rounded-full ring-2 ring-[#d6c8f2] dark:ring-purple-500/60 hover:ring-[#ec4899] hover:scale-105 transition-all cursor-pointer active:scale-95 shadow-md overflow-hidden flex items-center justify-center p-0 focus:outline-none" title="${user.displayName || user.email || "Profile & Settings"}" aria-label="User Profile Menu">
+            <button type="button" onclick="window.toggleAccountMenu(event)" class="w-8 h-8 rounded-full ring-2 ring-[#d6c8f2] dark:ring-purple-500/60 hover:ring-[#ec4899] hover:scale-105 transition-all cursor-pointer active:scale-95 shadow-md overflow-hidden flex items-center justify-center p-0 focus:outline-none" title="${user.displayName || user.email || "Profile & Settings"}" aria-label="User Profile Menu">
               ${avatarContent}
             </button>
 
-            <div id="account-dropdown-menu" class="hidden absolute right-0 top-full mt-2.5 w-68 max-w-[calc(100vw-20px)] rounded-2xl shadow-[0_24px_60px_rgba(26,15,48,0.35)] p-3 z-[9999999] text-left border-2" style="background-color: ${isDark ? "#1b0f36" : "#ffffff"} !important; background: ${isDark ? "#1b0f36" : "#ffffff"} !important; border-color: ${isDark ? "#7e22ce" : "#d6c8f2"} !important; color: ${isDark ? "#f7f4ff" : "#1a0f30"} !important; opacity: 1 !important;">
+            <div id="account-dropdown-menu" class="hidden absolute right-0 top-full mt-2.5 w-72 max-w-[calc(100vw-20px)] rounded-2xl shadow-[0_24px_60px_rgba(26,15,48,0.35)] p-3 z-[9999999] text-left border-2" style="background-color: ${isDark ? "#1b0f36" : "#ffffff"} !important; background: ${isDark ? "#1b0f36" : "#ffffff"} !important; border-color: ${isDark ? "#7e22ce" : "#d6c8f2"} !important; color: ${isDark ? "#f7f4ff" : "#1a0f30"} !important; opacity: 1 !important;">
               
               <!-- User Profile Header Card -->
               <a href="/account.html" class="block px-3.5 py-3 rounded-xl mb-2 border transition cursor-pointer hover:brightness-105 active:scale-98" style="background-color: ${isDark ? "#26154a" : "#f7f3fe"} !important; border-color: ${isDark ? "#6b21a8" : "#e2d6f8"} !important;">
@@ -760,18 +760,24 @@
                 ${isStrictMasterAdmin ? `
                   <a href="/admin/anktech/anktech/admin/overview" onclick="window.handleAdminPortalClick(event)" class="px-3.5 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-between transition border cursor-pointer hover:brightness-105 shadow-sm mb-1" style="background: linear-gradient(90deg, rgba(255,42,133,0.14) 0%, rgba(168,85,247,0.14) 100%) !important; border-color: ${isDark ? "#ec4899" : "#f472b6"} !important; color: ${isDark ? "#fbcfe8" : "#be185d"} !important;">
                     <div class="flex items-center gap-2.5">
-                      <span class="material-symbols-outlined text-[18px] text-[#ec4899]">admin_panel_settings</span>
+                      <svg width="16" height="16" class="w-4 h-4 text-[#ec4899] flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                      </svg>
                       <span>Admin Panel</span>
                     </div>
                     <span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-[#ff2a85] to-[#a855f7] text-white shadow-xs">STUDIO</span>
                   </a>
                 ` : ""}
                 <a href="/my-wishes.html" class="px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition hover:bg-purple-100/70 dark:hover:bg-purple-900/50" style="color: ${isDark ? "#f7f4ff" : "#1a0f30"};">
-                  <span class="material-symbols-outlined text-[18px] text-[#ec4899]">card_giftcard</span>
+                  <svg width="16" height="16" class="w-4 h-4 text-[#ec4899] flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M20 12v8a2 2 0 01-2 2H6a2 2 0 01-2-2v-8m16 0H4m16 0a1 1 0 001-1V9a1 1 0 00-1-1H4a1 1 0 00-1 1v2a1 1 0 001 1m8-4v14m0-14H8.5a2.5 2.5 0 110-5C11 3 12 8 12 8zm0 0h3.5a2.5 2.5 0 100-5C13 3 12 8 12 8z"/>
+                  </svg>
                   <span>My Celebration Wishes</span>
                 </a>
                 <a href="/account.html" class="px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition hover:bg-purple-100/70" style="color: ${isDark ? "#f7f4ff" : "#1a0f30"};">
-                  <span class="material-symbols-outlined text-[18px] text-[#8b5cf6]">manage_accounts</span>
+                  <svg width="16" height="16" class="w-4 h-4 text-[#8b5cf6] flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
+                  </svg>
                   <span>Profile &amp; Account Settings</span>
                 </a>
               </div>
@@ -779,7 +785,9 @@
               <!-- Sign Out -->
               <div class="pt-1.5 mt-1 border-t" style="border-color: ${isDark ? "#4c1d95" : "#e2d6f8"};">
                 <button type="button" onclick="WishAuth.signOut()" class="w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2.5 transition cursor-pointer hover:bg-rose-50 dark:hover:bg-rose-950/40" style="color: #e11d48;">
-                  <span class="material-symbols-outlined text-[18px]">logout</span>
+                  <svg width="16" height="16" class="w-4 h-4 text-[#e11d48] flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+                  </svg>
                   <span>Sign Out</span>
                 </button>
               </div>
@@ -845,9 +853,11 @@
       if (!container.querySelector("#wishmagic-notification-bell-btn")) {
         container.innerHTML = `
           <div class="relative inline-flex items-center" id="wishmagic-notification-wrapper">
-            <button type="button" id="wishmagic-notification-bell-btn" onclick="window.toggleNotificationPopover(event)" class="relative w-8 h-8 sm:w-8.5 sm:h-8.5 rounded-full bg-[#f4effc] hover:bg-[#ebe1fa] border border-[#d6c8f2] text-[#4c1d95] flex items-center justify-center transition-all cursor-pointer active:scale-95 shadow-xs" title="Replies &amp; Wish Notifications" aria-label="Notifications">
-              <span class="material-symbols-outlined text-[18px]">notifications</span>
-              <span id="wishmagic-notification-badge" class="hidden absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-gradient-to-r from-[#ff2a85] to-[#ec4899] text-white text-[10px] font-black flex items-center justify-center shadow-sm border border-white">0</span>
+            <button type="button" id="wishmagic-notification-bell-btn" onclick="window.toggleNotificationPopover(event)" class="relative w-8 h-8 rounded-full bg-[#f4effc] hover:bg-[#ebe1fa] border border-[#d6c8f2] text-[#4c1d95] flex items-center justify-center transition-all cursor-pointer active:scale-95 shadow-xs" title="Replies &amp; Wish Notifications" aria-label="Notifications" aria-expanded="false">
+              <svg width="16" height="16" class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+              </svg>
+              <span id="wishmagic-notification-badge" class="hidden absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-gradient-to-r from-[#ff2a85] to-[#ec4899] text-white text-[10px] font-black flex items-center justify-center shadow-sm border border-white leading-none">0</span>
             </button>
             <div id="wishmagic-notification-popover" class="hidden absolute right-0 top-full mt-2.5 w-80 sm:w-96 max-w-[calc(100vw-20px)] rounded-2xl bg-white border-2 border-[#d6c8f2] shadow-[0_24px_60px_rgba(26,15,48,0.28)] z-[9999999] overflow-hidden text-left" onclick="event.stopPropagation()">
               <div class="px-4 py-3 bg-[#f7f3fe] border-b border-[#e2d6f8] flex items-center justify-between gap-2">
@@ -952,23 +962,43 @@
     } catch (_) {}
   };
 
+  function positionMobileHeaderPopover(el) {
+    if (!el) return;
+    if (window2.innerWidth < 768) {
+      const hdr = document.querySelector("header");
+      const topPx = hdr ? Math.max(54, Math.round(hdr.getBoundingClientRect().bottom + 6)) : 58;
+      el.style.setProperty("top", topPx + "px", "important");
+    } else {
+      el.style.removeProperty("top");
+    }
+  }
+
   window2.toggleNotificationPopover = function(e) {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
-    const menu = document.getElementById("account-dropdown-menu");
-    if (menu) menu.classList.add("hidden");
-    const mob = document.getElementById("wm-mobile-nav-drawer");
-    if (mob) mob.classList.add("hidden");
+    if (typeof window2.closeAllHeaderDropdowns === "function") {
+      window2.closeAllHeaderDropdowns("wishmagic-notification-popover");
+    } else {
+      const menu = document.getElementById("account-dropdown-menu");
+      if (menu) menu.classList.add("hidden");
+      const mob = document.getElementById("wm-mobile-nav-drawer");
+      if (mob) mob.classList.add("hidden");
+    }
     const pop = document.getElementById("wishmagic-notification-popover");
+    const bellBtn = document.getElementById("wishmagic-notification-bell-btn");
     if (!pop) return;
     const willOpen = pop.classList.contains("hidden");
     if (willOpen) {
+      positionMobileHeaderPopover(pop);
+      window2.__wmHeaderDropdownOpenScrollY = window2.scrollY || window2.pageYOffset || 0;
       pop.classList.remove("hidden");
+      if (bellBtn) bellBtn.setAttribute("aria-expanded", "true");
       window2.refreshNavbarNotifications();
     } else {
       pop.classList.add("hidden");
+      if (bellBtn) bellBtn.setAttribute("aria-expanded", "false");
     }
   };
 
@@ -1001,6 +1031,8 @@
     } catch (_) {}
     const pop = document.getElementById("wishmagic-notification-popover");
     if (pop) pop.classList.add("hidden");
+    const bellBtn = document.getElementById("wishmagic-notification-bell-btn");
+    if (bellBtn) bellBtn.setAttribute("aria-expanded", "false");
     window2.location.href = actionUrl || "/my-wishes.html";
   };
 
@@ -1020,11 +1052,11 @@
       e.preventDefault();
       e.stopPropagation();
     }
-    const notif = document.getElementById("wishmagic-notification-popover");
-    if (notif) notif.classList.add("hidden");
     if (typeof window2.closeAllHeaderDropdowns === "function") {
       window2.closeAllHeaderDropdowns("account-dropdown-menu");
     } else {
+      const notif = document.getElementById("wishmagic-notification-popover");
+      if (notif) notif.classList.add("hidden");
       const mob = document.getElementById("wm-mobile-nav-drawer");
       if (mob) mob.classList.add("hidden");
     }
@@ -1039,6 +1071,8 @@
       menu.style.setProperty("color", isDark ? "#f7f4ff" : "#1a0f30", "important");
       menu.style.setProperty("opacity", "1", "important");
       menu.style.setProperty("z-index", "9999999", "important");
+      positionMobileHeaderPopover(menu);
+      window2.__wmHeaderDropdownOpenScrollY = window2.scrollY || window2.pageYOffset || 0;
       menu.classList.remove("hidden");
     } else {
       menu.classList.add("hidden");
@@ -1054,6 +1088,8 @@
     const notifPop = document.getElementById("wishmagic-notification-popover");
     if (notifPop && !notifPop.classList.contains("hidden") && (!notifWrap || !notifWrap.contains(e.target))) {
       notifPop.classList.add("hidden");
+      const bellBtn = document.getElementById("wishmagic-notification-bell-btn");
+      if (bellBtn) bellBtn.setAttribute("aria-expanded", "false");
     }
   });
   document.addEventListener("DOMContentLoaded", () => {
@@ -1128,7 +1164,9 @@
 
           <div class="w-full pt-4 mt-5 border-t border-[#e5daf8] dark:border-purple-800/60 text-center">
             <div class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#6e5d8f] dark:text-[#a594c9]">
-              <span class="material-symbols-outlined text-[14px] text-[#ec4899]">verified_user</span>
+              <svg width="14" height="14" class="w-3.5 h-3.5 text-[#ec4899] flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+              </svg>
               <span>Secured by Firebase Google Authentication</span>
             </div>
           </div>
